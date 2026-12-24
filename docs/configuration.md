@@ -45,7 +45,7 @@ Every variable maps 1:1 to a `Config` field. The last column is what happens if 
 | Variable | Default | Notes |
 |---|---|---|
 | `PAYMENT_BUS` | `redis_streams` | `redis_streams` \| `nats_jetstream`. `paymentd` only. Money intents live in the Redis outbox either way, and `paymentd` and `payment-worker` always talk to each other over Redis streams: with `nats_jetstream`, `paymentd` **also** publishes its announcements (`<prefix>.warn`, `<prefix>.blocked`, `<prefix>.webhook.received`) to JetStream. What `payment-worker` announces (`balance.low`, `payment.*`, `entitlement.*`) is on Redis only |
-| `PAYMENT_BUS_URL` | — | Required for JetStream |
+| `PAYMENT_BUS_URL` | — | Required for JetStream. A server that cannot be reached at start stops the service; one lost later is retried every 2 s for as long as the process runs, each change logged and counted (`metering_bus_connection_events_total`). If the server closes the connection for good (refused credentials), `/readyz` answers not ready |
 | `PAYMENT_SUBJECT_PREFIX` | `billing` | Fit into a host's existing namespace |
 | `PAYMENT_BUS_RETENTION` | `168h` | Acked entries kept this long, then trimmed. Streams only |
 | `PAYMENT_BUS_MAX_LEN` | `1000000` | Per-stream cap. At the cap the hot function refuses with backpressure and `Record` defers to the journal — nothing is trimmed or dropped |

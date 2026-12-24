@@ -66,7 +66,7 @@ func publishTick(ctx context.Context, s settings, args []string, stdout, stderr 
 		return 2
 	}
 	defer func() { _ = rdb.Close() }()
-	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusStreams}, s.Engine, rdb)
+	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusStreams}, s.Engine, rdb, wiring.Watch{})
 	if err != nil {
 		fmt.Fprintf(stderr, "payment-worker tick: %v\n", err)
 		return 1

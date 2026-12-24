@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -147,11 +147,16 @@ func (b splitBus) Publish(ctx context.Context, subject string, payload []byte) e
 }
 
 // NewBus builds the bus a process publishes its announcements to and listens on, and the function that
-// closes it.
-func NewBus(ctx context.Context, b envcfg.Bus, cfg metering.Config, rdb goredis.UniversalClient) (ports.Bus, func(), error) {
+// closes it. w hears what happens to a connection that is the process's own to keep (JetStream's).
+func NewBus(ctx context.Context, b envcfg.Bus, cfg metering.Config, rdb goredis.UniversalClient, w Watch) (ports.Bus, func(), error) {
 	switch b.Kind {
 	case envcfg.BusJetStream:
-		nc, err := nats.Connect(b.URL, nats.Name("intel-payment"), nats.Timeout(5*time.Second))
+		stopping := &atomic.Bool{}
+		nc, err := nats.Connect(b.URL, natsOptions(w, stopping)...)
+		closeConn := func() {
+			stopping.Store(true)
+			nc.Close()
+		}
 		if err != nil {
 			return nil, nil, errors.New("PAYMENT_BUS_URL: the NATS server is not reachable")
 		}
@@ -159,15 +164,15 @@ func NewBus(ctx context.Context, b envcfg.Bus, cfg metering.Config, rdb goredis.
 			Clock: system.Clock{}, Prefix: cfg.SubjectPrefix, Retention: b.Retention, AckWait: cfg.AckWait, MaxAttempts: cfg.MaxAttempts,
 		})
 		if err != nil {
-			nc.Close()
+			closeConn()
 			return nil, nil, err
 		}
 		own, err := streamsBus(cfg, rdb)
 		if err != nil {
-			nc.Close()
+			closeConn()
 			return nil, nil, err
 		}
-		return splitBus{Bus: own, host: host}, nc.Close, nil
+		return splitBus{Bus: own, host: host}, closeConn, nil
 	default:
 		bus, err := streamsBus(cfg, rdb)
 		return bus, func() {}, err

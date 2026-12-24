@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -68,8 +69,8 @@ type service struct {
 	// metrics serves /metrics and nothing else on a listener of its own, or is nil while the API listener is private and serves it.
 	metrics *http.Server
 	grpc    *grpc.Server
-	// ready and health are how the service says it is stopping: /readyz on one door, grpc.health.v1 on the other.
-	ready   *stopping
+	// stopped and health are how the service says it is stopping: /readyz on one door, grpc.health.v1 on the other.
+	stopped atomic.Bool
 	health  *health.Server
 	closers []func()
 }
@@ -82,7 +83,7 @@ func (s *service) close() {
 
 // unready makes both doors answer that the service is going, while they go on serving.
 func (s *service) unready() {
-	s.ready.now.Store(true)
+	s.stopped.Store(true)
 	s.health.Shutdown()
 }
 
@@ -204,16 +205,17 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		return nil, err
 	}
 	svc.closers = append(svc.closers, st.Close)
-	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: s.Bus, URL: s.BusURL, Retention: s.BusRetention}, cfg, st.Redis)
-	if err != nil {
-		return nil, err
-	}
-	svc.closers = append(svc.closers, closeBus)
-
 	metrics, metricsHandler, err := otelmetrics.NewPrometheus(otelmetrics.WithDefs(slices.Concat(billingports.MetricCatalog, entports.MetricCatalog, events.MetricCatalog)...))
 	if err != nil {
 		return nil, err
 	}
+	busDown := &atomic.Bool{}
+	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: s.Bus, URL: s.BusURL, Retention: s.BusRetention}, cfg, st.Redis,
+		wiring.Watch{Log: log, Metrics: metrics, Closed: func() { busDown.Store(true) }})
+	if err != nil {
+		return nil, err
+	}
+	svc.closers = append(svc.closers, closeBus)
 	// Entitlements: what a plan unlocks, and — through the same resolution — how large a limit that names one is. Without a source
 	// a limit sized by a plan would answer every Admit with a 503 quota_unavailable.
 	ent, err := entitlements.Open(ctx, entitlements.Common{
@@ -297,11 +299,13 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	if s.MetricsAddr != "" {
 		apiMetrics = nil
 	}
-	svc.ready = &stopping{Readiness: readiness{db: st.DB, ms: st.Migrations, books: st.Books, shards: cfg.Shards}}
+	var ready ports.Readiness = readiness{db: st.DB, ms: st.Migrations, books: st.Books, shards: cfg.Shards}
+	ready = flagged{Readiness: ready, why: "the NATS connection is closed", on: busDown}
+	ready = flagged{Readiness: ready, why: "the service is stopping", on: &svc.stopped}
 	handler, err := resthandler.New(resthandler.Config{
 		Meter: engine, Balance: engine, Credits: engine, Ledger: st.Books, Transfers: st.Books, Admin: admin, Operations: adminOps, Drift: pgadapter.NewDrift(st.Pool),
 		Auth: s.Authenticator, Clock: system.Clock{}, Logger: log, Legacy429ForLimits: s.Legacy429,
-		Ready: svc.ready, Metrics: apiMetrics, RequestTimeout: s.RequestTimeout,
+		Ready: ready, Metrics: apiMetrics, RequestTimeout: s.RequestTimeout,
 		Extra: slices.Concat([]resthandler.Route{{Method: http.MethodPost, Path: webhookhttp.Path, Surface: resthandler.Webhook, Handler: door}}, hostRoutes, entRoutes, feedRoutes),
 	})
 	if err != nil {
@@ -329,7 +333,7 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	rpc.Register(svc.grpc)
 	entRPC.Register(svc.grpc)
 	svc.health = health.NewServer()
-	healthpb.RegisterHealthServer(svc.grpc, grpcHealth{Server: svc.health, ready: svc.ready})
+	healthpb.RegisterHealthServer(svc.grpc, grpcHealth{Server: svc.health, ready: ready})
 	ok = true
 	return svc, nil
 }

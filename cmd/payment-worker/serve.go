@@ -78,7 +78,7 @@ func runWorker(ctx context.Context, s settings, log *slog.Logger, getenv func(st
 		return err
 	}
 	defer st.Close()
-	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusStreams}, cfg, st.Redis)
+	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusStreams}, cfg, st.Redis, wiring.Watch{})
 	if err != nil {
 		return err
 	}

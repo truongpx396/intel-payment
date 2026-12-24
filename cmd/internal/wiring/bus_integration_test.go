@@ -92,7 +92,7 @@ func TestUnderJetStreamTheServiceAndTheWorkerStillHearEachOther(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	cfg := metering.Config{SubjectPrefix: "bus1"}.WithDefaults()
 
-	service, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusJetStream, URL: natsSrv.URL, Retention: time.Hour}, cfg, rdb)
+	service, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusJetStream, URL: natsSrv.URL, Retention: time.Hour}, cfg, rdb, wiring.Watch{})
 	if err != nil {
 		t.Fatal(err)
 	}

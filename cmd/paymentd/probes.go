@@ -12,18 +12,18 @@ import (
 	"github.com/truongpx396/intel-payment/metering/ports"
 )
 
-// stopping adds to readiness the one thing only this process knows: that it has been told to go. It is what a balancer
-// reads during PAYMENT_SHUTDOWN_DELAY, while the listeners are still open.
-type stopping struct {
+// flagged adds to readiness one thing only this process knows, once on is set.
+type flagged struct {
 	ports.Readiness
-	now atomic.Bool
+	why string
+	on  *atomic.Bool
 }
 
 // Check implements ports.Readiness.
-func (s *stopping) Check(ctx context.Context) ports.ReadyReport {
-	rep := s.Readiness.Check(ctx)
-	if s.now.Load() {
-		rep.Problems = append(rep.Problems, "the service is stopping")
+func (f flagged) Check(ctx context.Context) ports.ReadyReport {
+	rep := f.Readiness.Check(ctx)
+	if f.on.Load() {
+		rep.Problems = append(rep.Problems, f.why)
 	}
 	return rep
 }
