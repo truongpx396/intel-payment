@@ -44,7 +44,7 @@ Every variable maps 1:1 to a `Config` field. The last column is what happens if 
 
 | Variable | Default | Notes |
 |---|---|---|
-| `PAYMENT_BUS` | `redis_streams` | `redis_streams` \| `nats_jetstream`. Money intents live in the Redis outbox either way |
+| `PAYMENT_BUS` | `redis_streams` | `redis_streams` \| `nats_jetstream`. `paymentd` only. Money intents live in the Redis outbox either way, and `paymentd` and `payment-worker` always talk to each other over Redis streams: with `nats_jetstream`, `paymentd` **also** publishes its announcements (`<prefix>.warn`, `<prefix>.blocked`, `<prefix>.webhook.received`) to JetStream. What `payment-worker` announces (`balance.low`, `payment.*`, `entitlement.*`) is on Redis only |
 | `PAYMENT_BUS_URL` | — | Required for JetStream |
 | `PAYMENT_SUBJECT_PREFIX` | `billing` | Fit into a host's existing namespace |
 | `PAYMENT_BUS_RETENTION` | `168h` | Acked entries kept this long, then trimmed. Streams only |

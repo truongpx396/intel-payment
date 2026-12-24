@@ -132,7 +132,22 @@ func Pricers(limit domain.Credits) ports.PricerRegistry {
 	}
 }
 
-// NewBus builds the bus warn/blocked events go to, and the function that closes it.
+// splitBus is the bus of a deployment whose hosts read from somewhere other than Redis streams. The service
+// and the worker are one program in two processes and hear each other on Redis streams, which is all the
+// worker speaks: entitlement and config evictions, the hint that a webhook was stored, and the warnings the
+// worker records as outbound webhooks. PAYMENT_BUS adds where the host's copy goes; it moves none of that.
+type splitBus struct {
+	ports.Bus           // the engine's own: every subscription, its backlog and its trimming
+	host      ports.Bus // PAYMENT_BUS: a copy of everything published
+}
+
+// Publish writes to both. Either failing is the caller's error, and the other is still attempted.
+func (b splitBus) Publish(ctx context.Context, subject string, payload []byte) error {
+	return errors.Join(b.Bus.Publish(ctx, subject, payload), b.host.Publish(ctx, subject, payload))
+}
+
+// NewBus builds the bus a process publishes its announcements to and listens on, and the function that
+// closes it.
 func NewBus(ctx context.Context, b envcfg.Bus, cfg metering.Config, rdb goredis.UniversalClient) (ports.Bus, func(), error) {
 	switch b.Kind {
 	case envcfg.BusJetStream:
@@ -140,20 +155,29 @@ func NewBus(ctx context.Context, b envcfg.Bus, cfg metering.Config, rdb goredis.
 		if err != nil {
 			return nil, nil, errors.New("PAYMENT_BUS_URL: the NATS server is not reachable")
 		}
-		bus, err := natsjetstream.NewBus(ctx, nc, natsjetstream.BusOptions{
+		host, err := natsjetstream.NewBus(ctx, nc, natsjetstream.BusOptions{
 			Clock: system.Clock{}, Prefix: cfg.SubjectPrefix, Retention: b.Retention, AckWait: cfg.AckWait, MaxAttempts: cfg.MaxAttempts,
 		})
 		if err != nil {
 			nc.Close()
 			return nil, nil, err
 		}
-		return bus, nc.Close, nil
+		own, err := streamsBus(cfg, rdb)
+		if err != nil {
+			nc.Close()
+			return nil, nil, err
+		}
+		return splitBus{Bus: own, host: host}, nc.Close, nil
 	default:
-		host, _ := os.Hostname()
-		bus, err := redisstreams.NewBus(rdb, redisstreams.BusOptions{
-			Clock: system.Clock{}, Prefix: cfg.SubjectPrefix, Consumer: fmt.Sprintf("%s-%d", host, os.Getpid()),
-			AckWait: cfg.AckWait, MaxAttempts: cfg.MaxAttempts,
-		})
+		bus, err := streamsBus(cfg, rdb)
 		return bus, func() {}, err
 	}
+}
+
+func streamsBus(cfg metering.Config, rdb goredis.UniversalClient) (ports.Bus, error) {
+	host, _ := os.Hostname()
+	return redisstreams.NewBus(rdb, redisstreams.BusOptions{
+		Clock: system.Clock{}, Prefix: cfg.SubjectPrefix, Consumer: fmt.Sprintf("%s-%d", host, os.Getpid()),
+		AckWait: cfg.AckWait, MaxAttempts: cfg.MaxAttempts,
+	})
 }
