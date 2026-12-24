@@ -34,7 +34,14 @@ export function HealthView({ realm, onOpen }: { readonly realm: string | undefin
         ) : runs.data.length === 0 ? (
           <p className="op-empty">No reconcile run is recorded yet.</p>
         ) : (
-          runs.data.map((run) => <RunReport key={run.id} run={run} open={open} />)
+          <>
+            <Runs runs={runs.data} />
+            {runs.data
+              .filter((run) => run.findings.length > 0)
+              .map((run) => (
+                <Findings key={run.id} run={run} open={open} />
+              ))}
+          </>
         )}
       </Card>
       <div className="op-card">
@@ -76,39 +83,50 @@ function Glance({ runs }: { readonly runs: readonly Run[] }) {
   );
 }
 
-function RunReport({ run, open }: { readonly run: Run; readonly open: (kind: string, id: string) => void }) {
+function Runs({ runs }: { readonly runs: readonly Run[] }) {
+  return (
+    <Table name="Reconcile runs" head={["Started", "Shard", "Kind", "Checked", "Drifted", "Regressions", "This realm"]}>
+      {runs.map((run) => (
+        <tr key={run.id}>
+          <td>{formatInstant(run.startedAt)}</td>
+          <td data-align="end">{run.shard}</td>
+          <td>{run.kind}</td>
+          <td data-align="end">{figure(run.scopesChecked)}</td>
+          <td data-align="end">{figure(run.drifted)}</td>
+          <td data-align="end">{figure(run.regressions)}</td>
+          <td>{run.findingsTotal === 0 ? "Nothing drifted" : <Badge tone="warn">{figure(run.findingsTotal)} found, below</Badge>}</td>
+        </tr>
+      ))}
+    </Table>
+  );
+}
+
+function Findings({ run, open }: { readonly run: Run; readonly open: (kind: string, id: string) => void }) {
   return (
     <div className="op-run">
       <h3>
-        Shard {run.shard} · {run.kind} · {formatInstant(run.startedAt)}
+        Findings: shard {run.shard}, {formatInstant(run.startedAt)}
       </h3>
-      <p className="op-hint">
-        {figure(run.scopesChecked)} scopes checked, {figure(run.drifted)} drifted, {figure(run.regressions)} regressions
-      </p>
-      {run.findings.length === 0 ? (
-        <p>Nothing drifted for this realm.</p>
-      ) : (
-        <Table name={`Findings of shard ${run.shard}`} head={["Scope", "Pool", "Outcome", "Hot", "Books", "Drift", "State"]}>
-          {run.findings.map((f) => (
-            <tr key={`${f.scope.kind}/${f.scope.id}/${f.pool}`}>
-              <td>
-                <button type="button" data-variant="link" onClick={() => open(f.scope.kind, f.scope.id)}>
-                  Open {f.scope.kind} {f.scope.id}
-                </button>
-              </td>
-              <td>{f.pool}</td>
-              <td>{f.outcome}</td>
-              <td data-align="end">{figure(f.hot)}</td>
-              <td data-align="end">{figure(f.expected)}</td>
-              <td data-align="end">{signed(f.drift)}</td>
-              <td>
-                <Badge tone={f.healed ? "ok" : "warn"}>{f.healed ? "healed" : "not healed"}</Badge>
-                {f.alarmed ? <Badge tone="blocked">alarmed</Badge> : null}
-              </td>
-            </tr>
-          ))}
-        </Table>
-      )}
+      <Table name={`Findings of shard ${run.shard}`} head={["Scope", "Pool", "Outcome", "Hot", "Books", "Drift", "State"]}>
+        {run.findings.map((f) => (
+          <tr key={`${f.scope.kind}/${f.scope.id}/${f.pool}`}>
+            <td>
+              <button type="button" data-variant="link" onClick={() => open(f.scope.kind, f.scope.id)}>
+                Open {f.scope.kind} {f.scope.id}
+              </button>
+            </td>
+            <td>{f.pool}</td>
+            <td>{f.outcome}</td>
+            <td data-align="end">{figure(f.hot)}</td>
+            <td data-align="end">{figure(f.expected)}</td>
+            <td data-align="end">{signed(f.drift)}</td>
+            <td>
+              <Badge tone={f.healed ? "ok" : "warn"}>{f.healed ? "healed" : "not healed"}</Badge>
+              {f.alarmed ? <Badge tone="blocked">alarmed</Badge> : null}
+            </td>
+          </tr>
+        ))}
+      </Table>
       {run.findingsTotal > run.findings.length ? <p className="op-hint">And {figure(run.findingsTotal - run.findings.length)} more findings not listed.</p> : null}
     </div>
   );

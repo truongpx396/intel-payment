@@ -108,25 +108,41 @@ export interface Operation {
   readonly actor: string;
   readonly reason: string;
   readonly error?: string | undefined;
-  /** The result's plain values, as words: what moved, what was cleared. */
+  /** The result's plain values, as they came: the record. */
   readonly result: ReadonlyArray<readonly [string, string]>;
+  /** What the result means, in sentences, for the kinds that change an account. */
+  readonly summary: readonly string[];
 }
 
 const grouped = new Intl.NumberFormat("en-US");
+
+// cmd/payment-worker/adminops.go and metering/app/adjust.go say what each result carries
+function summarise(kind: string, result: Rec): string[] {
+  if (kind === "unblock") return [result.books === true || result.hot === true ? "The block is lifted." : "It was not blocked, so nothing changed."];
+  if (kind !== "adjust") return [];
+  if (result.replayed === true) return ["It had already been booked by an earlier attempt, so what it moved is not shown here."];
+  const said: string[] = [];
+  if (result.balance !== undefined) said.push(`The balance is now ${grouped.format(int(result.balance, "operation.result.balance"))}.`);
+  const writeoff = result.writeoff === undefined ? 0 : int(result.writeoff, "operation.result.writeoff");
+  if (writeoff > 0) said.push(`${grouped.format(writeoff)} could not be covered and was written off.`);
+  return said;
+}
 
 export function toOperation(v: unknown): Operation {
   const o = rec(v, "operation");
   const status = str(o.status, "operation.status");
   if (!STATUSES.includes(status)) throw new Error(`operation.status: "${status}" is not a status this page knows`);
-  const result = o.result === undefined || o.result === null ? [] : Object.entries(rec(o.result, "operation.result"));
+  const raw = o.result === undefined || o.result === null ? undefined : rec(o.result, "operation.result");
+  const kind = str(o.kind, "operation.kind");
   return {
     id: str(o.id, "operation.id"),
-    kind: str(o.kind, "operation.kind"),
+    kind,
+    summary: raw === undefined || status !== "succeeded" ? [] : summarise(kind, raw),
     status: status as OperationStatus,
     actor: str(o.actor, "operation.actor"),
     reason: str(o.reason, "operation.reason"),
     error: opt(o.error, "operation.error"),
-    result: result.flatMap(([key, value]): [string, string][] => {
+    result: Object.entries(raw ?? {}).flatMap(([key, value]): [string, string][] => {
       const label = key.replace(/_/g, " ");
       if (typeof value === "boolean") return [[label, value ? "yes" : "no"]];
       if (typeof value === "string") return [[label, value]];

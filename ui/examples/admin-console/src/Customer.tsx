@@ -1,5 +1,5 @@
 // What a customer has, and the three things an operator may do about it: correct the balance, lift a block, rebuild the hot account.
-import { CreditsPanel, type CreditsSnapshot, type CreditsSource, type Quantity, type Scope } from "@intel-payment/credits-ui";
+import { CreditsPanel, type CreditsSnapshot, type CreditsSource, type LedgerColumn, type Quantity, type Scope } from "@intel-payment/credits-ui";
 import { modelColumn, tokensColumn } from "@intel-payment/example-llm-credits/columns";
 import { formatDay, formatInstant } from "@intel-payment/example-llm-credits/dates";
 import { llmLabels } from "@intel-payment/example-llm-credits/labels";
@@ -9,7 +9,22 @@ import { parseAmount } from "./input.js";
 import { Card, Field, Note, figure, signed } from "./parts.js";
 import { Outcome, useConsole, useSubmission } from "./requests.js";
 
-const columns = [modelColumn, tokensColumn];
+// a correction carries who made it and under which operation; a row that carries more keeps the panel's own listing of all of it
+const madeByColumn: LedgerColumn = {
+  key: "made-by",
+  header: "Correction",
+  accepts: (r) => "operation" in r.attributes && Object.keys(r.attributes).every((k) => k === "operation" || k === "actor"),
+  render: (r) => (
+    <>
+      by {String(r.attributes.actor ?? "an operator")}
+      <br />
+      <code title="Operation id">{String(r.attributes.operation)}</code>
+    </>
+  ),
+};
+const columns = [modelColumn, tokensColumn, madeByColumn];
+// the panel's words are a customer's; here the reader is the one who can act
+const copy = { noRemedy: "Correct or unblock the account from this page." };
 const seriesDay = (iso: string) => formatDay(iso, "UTC"); // the series is one point a day of UTC
 const NO_NAME = "Your name is needed: every change is recorded against a person.";
 const NO_REASON = "A reason is needed: it is kept with the change.";
@@ -112,7 +127,7 @@ function Customer({ baseUrl, fetch: f, scope }: { readonly baseUrl: string; read
       </div>
       <div className="op-split">
         <div className="op-figures">
-          <CreditsPanel source={source} scope={scope} labels={llmLabels} columns={columns} formatTime={formatInstant} formatDay={seriesDay} />
+          <CreditsPanel source={source} scope={scope} labels={llmLabels} copy={copy} columns={columns} formatTime={formatInstant} formatDay={seriesDay} />
         </div>
         <div className="op-actions">
           <Adjust scope={scope} target={target} balance={balance} />

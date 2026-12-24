@@ -16,6 +16,7 @@ export interface Tracked {
   readonly status: OperationStatus;
   readonly error?: string | undefined;
   readonly result: Operation["result"];
+  readonly summary: Operation["summary"];
   /** The last attempt to read how it went got no answer. */
   readonly unread: boolean;
 }
@@ -53,7 +54,7 @@ export function useTracking(api: AdminApi, pollMs: number) {
         all.map((r) => {
           const now = read.get(r.id);
           if (now === undefined) return r;
-          return now === null ? { ...r, unread: true } : { ...r, status: now.status, error: now.error, result: now.result, unread: false };
+          return now === null ? { ...r, unread: true } : { ...r, status: now.status, error: now.error, result: now.result, summary: now.summary, unread: false };
         }),
       );
     }, pollMs);
@@ -96,7 +97,7 @@ export function useSubmission() {
         const out = (await api.call({ method: "POST", path: ask.path, realm: ask.realm, body: { actor, ...ask.body }, idempotencyKey: intent.keyFor(what) })) as { created?: unknown; operation?: unknown };
         const operation = toOperation(out.operation);
         intent.settle(what);
-        track({ id: operation.id, title: ask.title, target: ask.target, detail: ask.detail ?? "", reason: ask.body.reason, realm: ask.realm, sentAt: new Date().toISOString(), status: operation.status, result: [], unread: false });
+        track({ id: operation.id, title: ask.title, target: ask.target, detail: ask.detail ?? "", reason: ask.body.reason, realm: ask.realm, sentAt: new Date().toISOString(), status: operation.status, result: [], summary: [], unread: false });
         next = { state: "recorded", id: operation.id, replayed: out.created === false };
       } catch (e) {
         if (e instanceof Refused && e.code === "idempotency_conflict") {
@@ -118,17 +119,27 @@ export function useSubmission() {
   return [submission, submit, reset] as const;
 }
 
-export function Result({ result }: { readonly result: Operation["result"] }) {
-  if (result.length === 0) return null;
+/** What happened in sentences, and the record's own fields folded away beneath them. */
+export function Result({ result, summary }: Pick<Operation, "result" | "summary">) {
   return (
-    <dl className="op-result">
-      {result.map(([key, value]) => (
-        <div key={key}>
-          <dt>{key}</dt>
-          <dd>{value}</dd>
-        </div>
+    <>
+      {summary.map((said) => (
+        <p key={said}>{said}</p>
       ))}
-    </dl>
+      {result.length === 0 ? null : (
+        <details>
+          <summary>Details</summary>
+          <dl className="op-result">
+            {result.map(([key, value]) => (
+              <div key={key}>
+                <dt>{key}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      )}
+    </>
   );
 }
 
@@ -171,7 +182,7 @@ export function Outcome({ submission }: { readonly submission: Submission }) {
         return (
           <Note tone="ok">
             <p>Done.{submission.replayed ? " It had already been recorded." : ""}</p>
-            <Result result={request.result} />
+            <Result result={request.result} summary={request.summary} />
           </Note>
         );
       return (

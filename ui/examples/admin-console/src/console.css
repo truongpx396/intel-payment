@@ -64,6 +64,10 @@ body { margin: 0; background: var(--op-page); color: var(--cu-text); font: 14px/
 .op-result { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 4px 0 0; }
 .op-result dt { color: var(--cu-muted); font-size: 0.75rem; }
 .op-result dd { margin: 0; overflow-wrap: anywhere; }
+.op-note details summary { cursor: pointer; color: var(--cu-muted); font-size: 0.8rem; }
+.op-figures .cu-attributes { margin: 0; }
+.op-figures .cu-attributes dt, .op-figures .cu-attributes dd { display: inline; margin: 0 4px 0 0; }
+.op-figures .cu-attributes dt { color: var(--cu-muted); }
 
 .op-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 12px; }
 .op-tile { border: 1px solid var(--cu-border); border-left: 4px solid var(--cu-border); border-radius: var(--cu-radius); padding: 10px 12px; }

@@ -96,7 +96,7 @@ function Find({ realm }: { readonly realm: string | undefined }) {
               </div>
             )}
           </dl>
-          <Result result={found.result} />
+          <Result result={found.result} summary={found.summary} />
         </div>
       )}
     </Card>
