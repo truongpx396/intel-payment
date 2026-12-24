@@ -121,3 +121,19 @@ func TestEveryUnderpaymentPolicyIsAcceptedByItsName(t *testing.T) {
 		}
 	}
 }
+
+// Tracing is off by default; a collector named without a path is sent to the standard one.
+func TestTracingSettingsLandAndDefaultToOff(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[[2]string]envcfg.Tracing{
+		{"", ""}:                              {SampleRatio: 1},
+		{"http://collector:4318", ""}:         {Endpoint: "http://collector:4318/v1/traces", SampleRatio: 1},
+		{"https://c.example/otlp/v1", "0.25"}: {Endpoint: "https://c.example/otlp/v1", SampleRatio: 0.25},
+	} {
+		env := map[string]string{"PAYMENT_OTLP_ENDPOINT": in[0], "PAYMENT_TRACE_SAMPLE_RATIO": in[1]}
+		r := envcfg.NewReader(func(k string) string { return env[k] })
+		if got := r.Tracing(); got != want || r.Err() != nil {
+			t.Errorf("%q: %+v, %v; want %+v", in, got, r.Err(), want)
+		}
+	}
+}

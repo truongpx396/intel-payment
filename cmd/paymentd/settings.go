@@ -21,6 +21,7 @@ type settings struct {
 	Selling  envcfg.Selling
 	// Entitlements is the entitlement cache's TTL and this replica's name for the bus group that keeps it current.
 	Entitlements envcfg.Entitlements
+	Tracing      envcfg.Tracing
 
 	Bus          string // redis_streams | nats_jetstream
 	BusURL       string
@@ -70,6 +71,7 @@ func parseSettings(getenv func(string) string) (settings, error) {
 	s.Payments = r.Payments()
 	s.Selling = r.Selling()
 	s.Entitlements = r.Entitlements()
+	s.Tracing = r.Tracing()
 
 	s.HTTPAddr, s.GRPCAddr = r.StrOr("PAYMENT_HTTP_ADDR", ":8080"), r.StrOr("PAYMENT_GRPC_ADDR", ":9090")
 	r.Bool("PAYMENT_LEGACY_429_FOR_LIMITS", &s.Legacy429)

@@ -199,6 +199,8 @@ func (g *Registry) Validate() error {
 
 // Options configure the handler a registry builds.
 type Options struct {
+	// Instrument, if set, wraps each route's handler from the outside, authentication included: a tracer's server span.
+	Instrument func(Route, http.Handler) http.Handler
 	// Auth authenticates /v1 routes. Required when the table has any.
 	Auth         auth.Authenticator
 	Logger       *slog.Logger
@@ -234,6 +236,9 @@ func (g *Registry) Handler(o Options) (http.Handler, error) {
 			}
 			h = authenticate(o.Auth, r.Privilege, o.Logger, h)
 		}
+		if o.Instrument != nil {
+			h = o.Instrument(r, h)
+		}
 		rt.add(r, h)
 	}
 	return rt.guard(o.MaxBodyBytes, o.RequestTimeout), nil
@@ -259,7 +264,7 @@ func authenticate(a auth.Authenticator, need auth.Privilege, log *slog.Logger, n
 		case err != nil:
 			// The credential could not be checked. That is the service failing, and never a stranger's access.
 			if log != nil {
-				log.Error("authentication failed", "error", err)
+				log.ErrorContext(r.Context(), "authentication failed", "error", err)
 			}
 			writeError(w, http.StatusInternalServerError, "internal", "internal error")
 			return
@@ -400,7 +405,7 @@ func (rt *router) guard(maxBody int64, timeout time.Duration) http.Handler {
 			if p == http.ErrAbortHandler { //nolint:errorlint // the server compares the value itself
 				panic(p)
 			}
-			rt.log.Error("request panicked", "route", r.Method+" "+r.URL.Path, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			rt.log.ErrorContext(r.Context(), "request panicked", "route", r.Method+" "+r.URL.Path, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
 			if out.yes {
 				panic(http.ErrAbortHandler)
 			}

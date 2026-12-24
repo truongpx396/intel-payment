@@ -297,6 +297,36 @@ const (
 	maxVerifyPerSecond  = 1000
 )
 
+// Tracing is where a process sends its traces, and how many of those that start with it it keeps. An empty Endpoint is
+// no tracing.
+type Tracing struct {
+	Endpoint    string
+	SampleRatio float64
+}
+
+// Tracing reads the tracing settings. A refusal never repeats the endpoint: a URL can carry a credential.
+func (r *Reader) Tracing() Tracing {
+	t := Tracing{Endpoint: r.Str("PAYMENT_OTLP_ENDPOINT"), SampleRatio: 1}
+	if t.Endpoint != "" {
+		u, err := url.Parse(t.Endpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+			r.Fail("PAYMENT_OTLP_ENDPOINT", "must be an http or https URL of an OTLP/HTTP collector, with no credentials in it (send those as OTEL_EXPORTER_OTLP_HEADERS)")
+		} else if u.Path == "" || u.Path == "/" {
+			u.Path = "/v1/traces"
+			t.Endpoint = u.String()
+		}
+	}
+	if v := r.Str("PAYMENT_TRACE_SAMPLE_RATIO"); v != "" {
+		ratio, err := strconv.ParseFloat(v, 64)
+		if err != nil || !(ratio > 0 && ratio <= 1) { // !(...) refuses NaN too
+			r.Fail("PAYMENT_TRACE_SAMPLE_RATIO", "must be above 0 and at most 1")
+		} else {
+			t.SampleRatio = ratio
+		}
+	}
+	return t
+}
+
 // Payments reads the payment layer's settings. An unusable value is reported, never replaced by a default nobody chose.
 func (r *Reader) Payments() Payments {
 	p := Payments{WebhookTolerance: 5 * time.Minute, DunningGrace: 7 * 24 * time.Hour, WebhookTick: 5 * time.Second, EventRetention: 90 * 24 * time.Hour,

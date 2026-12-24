@@ -62,7 +62,7 @@ func (s *Stores) Defer(f func()) { s.closers = append(s.closers, f) }
 // Open connects Postgres and Redis. It refuses a schema that is not at head and a shard count that disagrees
 // with the books. app names the process to the database. maxConns sizes the Postgres pool (0 leaves pgx's
 // default): a worker holds one connection per shard it owns.
-func Open(ctx context.Context, cfg metering.Config, app string, maxConns int) (_ *Stores, err error) {
+func Open(ctx context.Context, cfg metering.Config, app string, maxConns int, tune ...func(*pgxpool.Config)) (_ *Stores, err error) {
 	s := &Stores{}
 	defer func() {
 		if err != nil {
@@ -74,7 +74,7 @@ func Open(ctx context.Context, cfg metering.Config, app string, maxConns int) (_
 	if maxConns > 0 {
 		dsn = WithMaxConns(dsn, maxConns)
 	}
-	if s.Pool, err = pgadapter.ConnectAs(ctx, dsn, app); err != nil {
+	if s.Pool, err = pgadapter.ConnectAs(ctx, dsn, app, tune...); err != nil {
 		return nil, fmt.Errorf("the ledger database is not reachable (PAYMENT_LEDGER_DSN): %w", err)
 	}
 	s.Defer(s.Pool.Close)

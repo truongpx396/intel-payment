@@ -28,6 +28,7 @@ import (
 	"github.com/truongpx396/intel-payment/cmd/internal/envcfg"
 	eventsd "github.com/truongpx396/intel-payment/cmd/internal/events"
 	"github.com/truongpx396/intel-payment/cmd/internal/payments"
+	"github.com/truongpx396/intel-payment/cmd/internal/tracing"
 	"github.com/truongpx396/intel-payment/cmd/internal/wiring"
 	entports "github.com/truongpx396/intel-payment/entitlement/ports"
 	"github.com/truongpx396/intel-payment/events"
@@ -50,7 +51,7 @@ func serve(ctx context.Context, getenv func(string) string, _, stderr io.Writer)
 		fmt.Fprintf(stderr, "paymentd %s: %v\n", version, err)
 		return 2
 	}
-	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: s.LogLevel})).With("version", version)
+	log := slog.New(tracing.LogHandler(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: s.LogLevel}))).With("version", version)
 	for _, w := range s.Warnings() {
 		log.Warn("configuration leaves something permissive", "warning", w)
 	}
@@ -199,11 +200,23 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		}
 	}()
 
-	st, err := wiring.Open(ctx, cfg, "paymentd", 0)
+	tr, err := tracing.Start(ctx, "paymentd", version, s.Tracing.Endpoint, s.Tracing.SampleRatio, log)
+	if err != nil {
+		return nil, err
+	}
+	svc.closers = append(svc.closers, func() { // closed last, when nothing is left to record
+		flush, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tr.Shutdown(flush); err != nil {
+			log.Warn("the last traces were not sent", "error", err.Error())
+		}
+	})
+	st, err := wiring.Open(ctx, cfg, "paymentd", 0, tr.Postgres)
 	if err != nil {
 		return nil, err
 	}
 	svc.closers = append(svc.closers, st.Close)
+	tr.Redis(st.Redis)
 	metrics, metricsHandler, err := otelmetrics.NewPrometheus(otelmetrics.WithDefs(slices.Concat(billingports.MetricCatalog, entports.MetricCatalog, events.MetricCatalog)...))
 	if err != nil {
 		return nil, err
@@ -306,6 +319,12 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		Auth: s.Authenticator, Clock: system.Clock{}, Logger: log, Legacy429ForLimits: s.Legacy429,
 		Ready: ready, Metrics: apiMetrics, RequestTimeout: s.RequestTimeout,
 		Extra: slices.Concat([]resthandler.Route{{Method: http.MethodPost, Path: webhookhttp.Path, Surface: resthandler.Webhook, Handler: door}}, hostRoutes, entRoutes, feedRoutes),
+		Instrument: func(r resthandler.Route, h http.Handler) http.Handler {
+			if r.Surface == resthandler.Platform { // probes and scrapes are not worth a trace each
+				return h
+			}
+			return tr.Route(r.Method+" "+r.Path, r.Surface == resthandler.Webhook, h)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -329,7 +348,7 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		mux.Handle("GET /metrics", metricsHandler)
 		svc.metrics = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute, ErrorLog: serverLog}
 	}
-	svc.grpc = grpc.NewServer(grpcOptions(s.Authenticator, log, tlsCfg)...)
+	svc.grpc = grpc.NewServer(append(grpcOptions(s.Authenticator, log, tlsCfg), tr.GRPC()...)...)
 	rpc.Register(svc.grpc)
 	entRPC.Register(svc.grpc)
 	svc.health = health.NewServer()

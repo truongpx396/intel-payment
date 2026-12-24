@@ -66,12 +66,12 @@ func (d *door) serve(w http.ResponseWriter, r *http.Request) {
 
 	res := d.cfg.Ingress.Handle(r.Context(), provider, account, body, r.Header)
 	if res.Status < 200 || res.Status > 599 || (res.Status >= 300 && res.Status < 400) {
-		d.cfg.Logger.Error("webhook: the ingress answered with something that is not an HTTP status", "provider", provider, "account", account, "status", res.Status)
+		d.cfg.Logger.ErrorContext(r.Context(), "webhook: the ingress answered with something that is not an HTTP status", "provider", provider, "account", account, "status", res.Status)
 		reply(w, http.StatusInternalServerError, "internal")
 		return
 	}
 	if res.Status >= 500 {
-		d.cfg.Logger.Error("webhook: a delivery was not accepted and will be sent again", "provider", provider, "account", account, "status", res.Status, "code", res.Code)
+		d.cfg.Logger.ErrorContext(r.Context(), "webhook: a delivery was not accepted and will be sent again", "provider", provider, "account", account, "status", res.Status, "code", res.Code)
 	}
 	reply(w, res.Status, res.Code)
 }

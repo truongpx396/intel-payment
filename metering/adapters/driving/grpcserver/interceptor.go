@@ -28,7 +28,7 @@ func RecoveryInterceptor(log *slog.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (resp any, err error) {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Error("grpc call panicked", "method", info.FullMethod, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+				log.ErrorContext(ctx, "grpc call panicked", "method", info.FullMethod, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 				resp, err = nil, wire.Status(errPanicked).Err()
 			}
 		}()
@@ -65,7 +65,7 @@ func AuthInterceptor(a auth.Authenticator, log *slog.Logger) grpc.UnaryServerInt
 		case errors.Is(err, auth.ErrUnauthenticated):
 			return nil, wire.Status(auth.ErrUnauthenticated).Err()
 		case err != nil:
-			log.Error("authentication failed", "error", err)
+			log.ErrorContext(ctx, "authentication failed", "error", err)
 			return nil, wire.Status(errAuthBackend).Err()
 		}
 		return next(auth.WithPrincipal(ctx, principal), req)
