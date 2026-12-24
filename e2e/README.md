@@ -9,11 +9,11 @@ make e2e-install        # once
 make e2e                # E2E_BASE_URL defaults to http://localhost:8080
 ```
 
-The `api` project needs nothing more. The `ui` project drives the credits screen in Chromium and needs a credential and a seeded realm:
+The `api` project needs nothing more. The `ui` project drives the credits screen and the operator console in Chromium and needs a credential and a seeded realm:
 
 ```bash
 npx playwright install chromium                                              # once, in e2e/
-(cd ui && npm ci && npm run build -w @intel-payment/credits-ui && npm run build:host -w @intel-payment/example-llm-credits)
+(cd ui && npm ci && npm run build -w @intel-payment/credits-ui && npm run build:host -w @intel-payment/example-llm-credits -w @intel-payment/example-admin-console)
 
 TOKEN=$(openssl rand -hex 24)                                                # a throwaway; the stack's config holds only its digest
 PAYMENT_SERVICE_TOKENS="e2e:$(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1):default:record+grant+admin" make up
@@ -32,7 +32,8 @@ E2E_SERVICE_TOKEN=$TOKEN make e2e
   `uniqueScope()`, so a balance is never contended and a re-run never sees the last run's data. A
   test that must share state is `serial` with a comment saying what it shares.
 - **`*.api.spec.ts`** use Playwright's `request` (no browser, nothing to install). **`*.ui.spec.ts`** use a real
-  Chromium (the `ui` project): the credits screen of `ui/examples/llm-credits`, over this stack. `tests/ui-host.ts` is the product's
+  Chromium (the `ui` project): the credits screen of `ui/examples/llm-credits` and the operator console of
+  `ui/examples/admin-console`, over this stack. `tests/ui-host.ts` is the product's
   "backend" in miniature — it serves the built page and forwards `/v1/*` with the service credential, because `/v1` is for a host's backend
   and a browser never holds the token (a test asserts that). The jsdom tests under `ui/` stay the place for a component's rules; these say
   what only a browser and a real server can: that the shapes the server sends are the shapes the screen reads, how it lays out at real

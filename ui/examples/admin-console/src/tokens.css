@@ -1,0 +1,24 @@
+/* The console's own tokens, over the product's: a page tint behind the cards, and a dark scheme for people who ask for one. */
+:root {
+  --op-page: #f4f5f7;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --op-page: #0f1216;
+    --cu-surface: #171b21;
+    --cu-text: #e6e9ee;
+    --cu-muted: #a6afbb;
+    --cu-border: #333b46;
+    --cu-status-ok: #4cc38a;
+    --cu-status-warn: #f0b049;
+    --cu-status-blocked: #ff8a80;
+    --cu-series-1: #6ea8e0;
+    --cu-series-2: #b394d6;
+    --cu-series-3: #4fc3e3;
+    --cu-series-4: #d583d0;
+    --cu-series-5: #8d97ee;
+    --cu-series-6: #ee8cc6;
+    --cu-series-other: #8b95a1;
+  }
+}

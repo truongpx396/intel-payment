@@ -168,9 +168,9 @@ jobs:
         working-directory: e2e
       - run: npx tsc --noEmit && npx playwright test --list
         working-directory: e2e
-      # The `ui` project drives the credits screen in Chromium over this stack (e2e/README.md): the page is built from ui/, and the stack is
-      # started with a throwaway service credential that only the test host (the product's "backend") holds.
-      - run: npm ci && npm run build -w @intel-payment/credits-ui && npm run build:host -w @intel-payment/example-llm-credits
+      # The `ui` project drives the credits screen and the operator console in Chromium over this stack (e2e/README.md): the pages are built
+      # from ui/, and the stack is started with a throwaway service credential that only the test host (the product's "backend") holds.
+      - run: npm ci && npm run build -w @intel-payment/credits-ui && npm run build:host -w @intel-payment/example-llm-credits -w @intel-payment/example-admin-console
         working-directory: ui
       - run: npx playwright install --with-deps chromium
         working-directory: e2e

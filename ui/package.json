@@ -2,10 +2,11 @@
   "name": "intel-payment-ui",
   "private": true,
   "type": "module",
-  "description": "The browser-facing half of intel-payment: the credits-ui package and its reference binding. Tooling lives here once; each package declares only what a consumer needs.",
+  "description": "The browser-facing half of intel-payment: the credits-ui package, its reference binding and the reference operator console. Tooling lives here once; each package declares only what a consumer needs.",
   "workspaces": [
     "credits-ui",
-    "examples/llm-credits"
+    "examples/llm-credits",
+    "examples/admin-console"
   ],
   "scripts": {
     "build": "npm run build -w @intel-payment/credits-ui",

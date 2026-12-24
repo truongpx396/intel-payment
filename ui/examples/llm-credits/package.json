@@ -13,5 +13,13 @@
     "typecheck": "tsc --noEmit",
     "build:host": "vite build -c vite.host.config.ts",
     "test": "vitest run"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./wire": "./src/RestCreditsSource.ts",
+    "./columns": "./src/columns.tsx",
+    "./labels": "./src/labels.ts",
+    "./dates": "./src/dates.ts",
+    "./tokens.css": "./src/tokens.css"
   }
 }
