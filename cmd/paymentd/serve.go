@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -316,7 +315,7 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		return nil, err
 	}
 
-	tlsCfg, err := serverTLS(s)
+	tlsCfg, err := serverTLS(s, log)
 	if err != nil {
 		return nil, err
 	}
@@ -368,32 +367,6 @@ func grpcOptions(a auth.Authenticator, log *slog.Logger, tlsCfg *tls.Config) []g
 		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsCfg)))
 	}
 	return opts
-}
-
-// serverTLS is the listeners' TLS configuration, or nil when none is configured. Callers are asked for a
-// certificate and one that is offered is verified against the private CA; whether a call needs one is the
-// authenticator's decision, so a probe with none can still reach /healthz and /readyz.
-func serverTLS(s settings) (*tls.Config, error) {
-	if s.TLSCertFile == "" {
-		return nil, nil
-	}
-	cert, err := tls.LoadX509KeyPair(s.TLSCertFile, s.TLSKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("PAYMENT_TLS_CERT_FILE / PAYMENT_TLS_KEY_FILE: %w", err)
-	}
-	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	if s.Auth == authMTLS {
-		pem, err := os.ReadFile(s.TLSClientCAFile)
-		if err != nil {
-			return nil, fmt.Errorf("PAYMENT_TLS_CLIENT_CA_FILE: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("PAYMENT_TLS_CLIENT_CA_FILE holds no PEM certificate")
-		}
-		cfg.ClientCAs, cfg.ClientAuth = pool, tls.VerifyClientCertIfGiven
-	}
-	return cfg, nil
 }
 
 // listen opens a TCP address, or a unix socket for "unix:/path".
