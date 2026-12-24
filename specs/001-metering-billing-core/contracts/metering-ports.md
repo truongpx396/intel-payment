@@ -491,6 +491,12 @@ A hot call gives up at its own budget (`AdmitTimeout` for reads, `RecordTimeout`
 deadline binds the socket, so a store that stops answering without hanging up costs that budget and no
 more, and then `AdmitFail` decides as above.
 
+The **caller's** cancellation or deadline is not an outage. `Admit` and `Record` answer
+`context.Canceled` or `context.DeadlineExceeded`, count no fail-open and no deferral, and journal nothing
+on that account; `Admit`'s latency is observed with `outcome="cancelled"`. An adapter reports it as such,
+never as `ErrHotStoreUnavailable`, which is kept for its own budget expiring and for a store that cannot
+serve.
+
 ### Retries across a price change
 
 The fingerprint of a usage charge includes its amount. A retry of one event after a new rate card

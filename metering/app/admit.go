@@ -64,6 +64,9 @@ func (m *meter) admit(ctx context.Context, s domain.Scope, req domain.AdmitReque
 	err = m.reh.heal(ctx, s, func() (e error) { adm, e = m.d.Balance.Admit(ctx, s, final); return })
 	switch {
 	case err == nil:
+	case ctx.Err() != nil:
+		// The caller is gone. Whatever the tier made of that is not an outage: it is neither counted nor admitted.
+		return domain.Admission{}, "cancelled", ctx.Err()
 	case domain.IsHotUnavailable(err) || errors.Is(err, domain.ErrColdScope):
 		return m.admitOutage(s, err)
 	default:
@@ -185,6 +188,8 @@ func (m *meter) sizeFromEntitlement(ctx context.Context, s domain.Scope, l domai
 		return m.quotaFailure(s, l, fmt.Errorf("quota %d is not a size", q))
 	case errors.Is(err, domain.ErrQuotaNotGranted):
 		return l.Max, true, false, nil // nothing grants it: the row's own Max is the fallback
+	case ctx.Err() != nil:
+		return 0, false, false, ctx.Err() // the caller gave up: not a quota store that failed
 	}
 	return m.quotaFailure(s, l, err)
 }

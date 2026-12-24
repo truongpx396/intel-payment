@@ -50,6 +50,10 @@ func (m *meter) Record(ctx context.Context, e domain.Event) (domain.Receipt, err
 	case errors.Is(err, domain.ErrIdemConflict):
 		m.met.Count(ports.MetricIdemConflict, 1, ports.Labels{"realm": string(e.Scope.Realm), "op": "usage"})
 		return domain.Receipt{}, err
+	case ctx.Err() != nil:
+		// The caller is gone, which is not an outage. Its retry carries the same key: a charge that had already
+		// applied answers that retry as a replay.
+		return domain.Receipt{}, ctx.Err()
 	case domain.IsHotUnavailable(err):
 		// An outage. The charge is not lost: it goes to the journal, and the replay tick applies it
 		// through the same hot function — idempotent on the same key — once the shard is live.

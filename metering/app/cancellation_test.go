@@ -71,7 +71,7 @@ func TestACallersCancellationIsNotARecordOutage(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, rigOpt{})
 			ctx, cancel := context.WithCancel(context.Background())
-			if cause == context.DeadlineExceeded {
+			if errors.Is(cause, context.DeadlineExceeded) {
 				ctx, cancel = context.WithDeadline(context.Background(), epoch) // long past
 			}
 			defer cancel()

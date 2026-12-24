@@ -1,9 +1,11 @@
 package redis
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	goredis "github.com/redis/go-redis/v9"
 
@@ -34,8 +36,39 @@ func statusError(status string) error {
 // opposed to a defect in the request or the installed library.
 var unavailablePrefixes = []string{"LOADING", "READONLY", "CLUSTERDOWN", "TRYAGAIN", "MASTERDOWN", "MOVED", "ASK", "BUSY", "NOREPLICAS"}
 
+// failed is what a hot call that did not complete answers. The CALLER giving up — cancelled, or past its
+// own deadline — is reported as exactly that: it says nothing about the store, and reported as an outage it
+// would count fail-open and journal usage on ordinary client churn. A reply the server did send is its own
+// answer whatever the caller has done since. Everything else is wrapErr's.
+func failed(ctx context.Context, op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	caller, ok := ctx.Value(callerKey{}).(context.Context)
+	if !ok {
+		caller = ctx
+	}
+	var re goredis.Error
+	if gone := callerErr(caller); gone != nil && !errors.As(err, &re) {
+		return fmt.Errorf("redis: %s: %w", op, gone)
+	}
+	return wrapErr(op, err)
+}
+
+// callerErr is the context's error. A deadline that has passed counts before the context's own timer has
+// fired: the socket deadline and that timer are set from one instant, and either may be seen first.
+func callerErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // wrapErr classifies a go-redis error. Anything that stopped the call reaching a serving node — a
-// dial error, a timeout, a cancelled context, a node that is loading or read-only — is
+// dial error, a timeout (the adapter's own budget), a node that is loading or read-only — is
 // ErrHotStoreUnavailable, so usage is journaled rather than lost. A server error that is a defect
 // (a missing function, a bad argument) is returned as-is and loudly: silently journaling around a
 // broken deploy would hide it until the journal filled.
