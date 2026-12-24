@@ -479,3 +479,20 @@ func TestBearerTokensOverAReachablePlaintextListenerAreWarnedAboutUnlessTLSIsCon
 		}
 	}
 }
+
+// Tracing is off unless a collector is named, and a value that cannot be one stops the service.
+func TestAnUnusableTracingSettingStopsTheServiceNamingIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, value string }{
+		{"PAYMENT_OTLP_ENDPOINT", "collector:4318"}, {"PAYMENT_OTLP_ENDPOINT", "ftp://collector"}, {"PAYMENT_OTLP_ENDPOINT", "http://"},
+		{"PAYMENT_OTLP_ENDPOINT", "http://user:pw@collector:4318"},
+		{"PAYMENT_TRACE_SAMPLE_RATIO", "0"}, {"PAYMENT_TRACE_SAMPLE_RATIO", "1.5"}, {"PAYMENT_TRACE_SAMPLE_RATIO", "-1"}, {"PAYMENT_TRACE_SAMPLE_RATIO", "half"},
+	} {
+		_, err := parseSettings(getenv(with(tc.name, tc.value)))
+		if err == nil || !strings.Contains(err.Error(), tc.name) {
+			t.Errorf("%s=%q: %v, want a refusal naming the variable", tc.name, tc.value, err)
+		} else if strings.Contains(err.Error(), "pw") {
+			t.Errorf("%s: the refusal repeats a credential", tc.name)
+		}
+	}
+}
