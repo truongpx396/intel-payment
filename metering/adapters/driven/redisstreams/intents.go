@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -64,7 +63,7 @@ func (s *Stream) ensureGroup(ctx context.Context, sh domain.Shard) error {
 		return nil
 	}
 	err := s.rdb.XGroupCreateMkStream(ctx, hotredis.OutboxKey(sh), s.group, "0").Err()
-	if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
+	if err != nil && !isBusyGroup(err) {
 		return fmt.Errorf("redisstreams: create group: %w", err)
 	}
 	s.mu.Lock()
@@ -112,7 +111,7 @@ func (s *Stream) read(ctx context.Context, sh domain.Shard, count int, minIdle t
 			Stream: key, Group: s.group, Consumer: s.consumer, MinIdle: minIdle, Start: start, Count: int64(count - len(msgs)),
 		}).Result()
 		if err != nil {
-			if strings.HasPrefix(err.Error(), "NOGROUP") {
+			if goredis.HasErrorPrefix(err, "NOGROUP") {
 				return nil, errNoGroup
 			}
 			return nil, fmt.Errorf("redisstreams: xautoclaim: %w", err)
@@ -133,7 +132,7 @@ func (s *Stream) read(ctx context.Context, sh domain.Shard, count int, minIdle t
 		switch {
 		case errors.Is(err, goredis.Nil):
 		case err != nil:
-			if strings.HasPrefix(err.Error(), "NOGROUP") {
+			if goredis.HasErrorPrefix(err, "NOGROUP") {
 				return nil, errNoGroup
 			}
 			return nil, fmt.Errorf("redisstreams: xreadgroup: %w", err)
@@ -187,7 +186,7 @@ func (s *Stream) Ack(ctx context.Context, sh domain.Shard, ids ...string) error 
 // entry not yet booked — the figure behind metering_outbox_age_seconds.
 func (s *Stream) Stats(ctx context.Context, sh domain.Shard) (ports.StreamStats, error) {
 	st, err := s.stats(ctx, sh)
-	if err != nil && strings.Contains(err.Error(), "NOGROUP") {
+	if goredis.HasErrorPrefix(err, "NOGROUP") {
 		s.forget(sh) // see Read: the group was lost with a rollback
 		return s.stats(ctx, sh)
 	}

@@ -89,9 +89,11 @@ func (w *ConfigWriter) PublishRateCard(ctx context.Context, ch ports.ConfigChang
 		err = t.QueryRow(ctx, `INSERT INTO rate_cards (realm, version, pricer, params) VALUES ($1, $2, $3, $4::jsonb) RETURNING published_at`,
 			string(realm), card.Version, card.Pricer, string(params)).Scan(&info.PublishedAt)
 		if err != nil {
+			var pg *pgconn.PgError
+			oneActive := errors.As(err, &pg) && pg.ConstraintName == "rate_cards_one_active_per_realm"
 			err = mapWriteError(err)
 			switch {
-			case errors.Is(err, domain.ErrAlreadyExists) && strings.Contains(err.Error(), "one_active"):
+			case errors.Is(err, domain.ErrAlreadyExists) && oneActive:
 				return fmt.Errorf("%w: realm %q already has an active rate card: publish with retire_previous to replace it", domain.ErrAlreadyExists, realm)
 			case errors.Is(err, domain.ErrAlreadyExists):
 				return fmt.Errorf("%w: rate card version %q is already published", domain.ErrAlreadyExists, card.Version)

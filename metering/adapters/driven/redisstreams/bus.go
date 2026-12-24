@@ -128,7 +128,7 @@ func (b *Bus) ensureGroup(ctx context.Context, key, group string) error {
 	if done {
 		return nil
 	}
-	if err := b.rdb.XGroupCreateMkStream(ctx, key, group, "0").Err(); err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
+	if err := b.rdb.XGroupCreateMkStream(ctx, key, group, "0").Err(); err != nil && !isBusyGroup(err) {
 		return fmt.Errorf("redisstreams: create group %s on %s: %w", group, key, err)
 	}
 	b.mu.Lock()
@@ -275,7 +275,7 @@ func (s *subscription) absorb(err error, op string) error {
 	if s.ctx.Err() != nil {
 		return nil
 	}
-	if strings.Contains(err.Error(), "NOGROUP") {
+	if goredis.HasErrorPrefix(err, "NOGROUP") {
 		s.b.forget(s.key, s.group) // lost with a rollback: created again, from the start
 		if gerr := s.b.ensureGroup(s.ctx, s.key, s.group); gerr != nil {
 			return gerr
