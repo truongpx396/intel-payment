@@ -24,6 +24,8 @@ func TestAddressesAWebhookMustNeverReachAreRefusedAndPublicOnesAreNot(t *testing
 		"2002:0a00:0001::": "6to4 carrying 10.0.0.1", "100.64.0.1": "carrier-grade NAT", "192.0.0.1": "IETF protocol assignments",
 		"192.0.2.7": "documentation", "198.51.100.7": "documentation", "203.0.113.7": "documentation", "198.18.0.1": "benchmarking",
 		"240.0.0.1": "reserved", "255.255.255.255": "broadcast", "2001:db8::1": "documentation", "::7f00:1": "IPv4-compatible loopback",
+		"2001:0:4136:e378:8000:63bf:3fff:fdd2": "Teredo, which carries an obfuscated IPv4 address", "64:ff9b:1::a9fe:a9fe": "local-use NAT64 carrying the metadata address",
+		"64:ff9b:1::808:808": "local-use NAT64, which only a local translator routes",
 	}
 	for s, why := range refused {
 		a, err := netip.ParseAddr(s)
