@@ -273,9 +273,10 @@ func (w *Writer) processScope(ctx context.Context, shard domain.Shard, ds []port
 }
 
 // settleFailure decides what a failed booking means: retry later, or — once the delivery budget is
-// spent — park it.
+// spent — park it. Busy books are only ever retried: parking takes no scope lock, so it would succeed
+// against a good intent that did nothing but wait behind somebody else.
 func (w *Writer) settleFailure(ctx context.Context, shard domain.Shard, d ports.Delivery, cause error) (scopeResult, error) {
-	if d.Attempts < w.cfg.MaxAttempts {
+	if d.Attempts < w.cfg.MaxAttempts || errors.Is(cause, ports.ErrBooksBusy) {
 		return scopeResult{}, fmt.Errorf("book %s seq %d (attempt %d of %d): %w", d.Intent.Scope.Tag(), d.Intent.Seq, d.Attempts, w.cfg.MaxAttempts, cause)
 	}
 	if err := w.parkPoison(ctx, shard, d, cause); err != nil {
