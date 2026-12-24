@@ -30,6 +30,11 @@ export function BalanceHero({ hero, pools, labels, copy, remedy }: Props) {
           <p className="cu-muted">{c.grantedOf(formatWithUnit(hero.granted, labels))}</p>
         </>
       ) : null}
+      {hero.refusedBy.length > 0 ? (
+        <Notice role="status" tone="blocked" data-cu="refused">
+          {c.refused(hero.refusedBy.join(", "))}
+        </Notice>
+      ) : null}
       {hero.daysLeft !== null ? (
         <p className="cu-muted" data-cu="days-left">
           {c.daysLeft(hero.daysLeft)}

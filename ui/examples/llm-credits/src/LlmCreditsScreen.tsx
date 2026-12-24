@@ -3,7 +3,7 @@ import "@intel-payment/credits-ui/theme.css";
 import { useCallback, useMemo } from "react";
 import "./tokens.css";
 import { modelColumn, tokensColumn } from "./columns.js";
-import { formatInstant } from "./dates.js";
+import { formatDay, formatInstant } from "./dates.js";
 import { llmLabels } from "./labels.js";
 import { OrgPlanPointer, type OrganisationPlan } from "./OrgPlanPointer.js";
 import { RestCheckoutSource, RestCreditsSource } from "./RestCreditsSource.js";
@@ -39,6 +39,9 @@ export interface LlmCreditsScreenProps {
   readonly timeZone?: string;
 }
 
+// the series is one point a day of UTC, whatever zone the person is in: written in theirs it would name the day before
+const formatSeriesDay = (iso: string) => formatDay(iso, "UTC");
+
 const here = (query: string) => `${window.location.origin}${window.location.pathname}${query}`;
 
 /** The LLM-credits product, assembled: its unit, its columns, its names, its remedy, its way to the server. No component is edited. */
@@ -62,6 +65,7 @@ export function LlmCreditsScreen({ baseUrl, scope, currency, fetch: f, returnedF
       copy={copy}
       columns={[modelColumn, tokensColumn]}
       formatTime={formatTime}
+      formatDay={formatSeriesDay}
       checkout={checkout}
       billing={organisation === undefined ? undefined : { planCard: <OrgPlanPointer {...organisation} /> }}
       returnedFromCheckout={returnedFromCheckout}

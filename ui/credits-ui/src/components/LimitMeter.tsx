@@ -19,6 +19,14 @@ export function LimitMeter({ limit, labels, copy, remedy, formatTime = defaultFo
   const c = resolveCopy(copy);
   const cap = limit.cap;
   const capName = cap === null ? "" : (labels.abbr ?? unitName(cap, labels));
+  const available = limit.available === null ? null : (
+    <div className="cu-limit-available">
+      <Figure q={limit.available} labels={labels} />{" "}
+      <span className="cu-muted">
+        {labels.abbr ?? unitName(limit.available, labels)} {c.available}
+      </span>
+    </div>
+  );
   const valueText = limit.meter === null ? "" : c.meterText(limit.kind, formatQuantity(limit.meter.used, labels), `${formatQuantity(limit.meter.cap, labels)} ${capName}`, limit.meter.pct);
   const windowText =
     limit.resetsAt !== undefined && limit.kind === "window" ? c.resets(formatTime(limit.resetsAt)) : limit.kind === "call" ? c.lastCall : c.windowText[limit.window];
@@ -44,6 +52,7 @@ export function LimitMeter({ limit, labels, copy, remedy, formatTime = defaultFo
           </>
         )}
       </div>
+      {available}
       {limit.meter !== null ? <Meter meter={limit.meter} tone={limit.tone} label={limit.label} valueText={valueText} /> : null}
       <p className="cu-limit-window cu-muted">{windowText}</p>
       {limit.blocking !== null ? (

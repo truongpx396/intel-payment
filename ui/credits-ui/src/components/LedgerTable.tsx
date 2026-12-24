@@ -43,6 +43,13 @@ export function LedgerTable({ rows, columns = [], labels, copy, formatTime = def
       </section>
     );
   }
+  const view = rows.map((r) => {
+    const original = { id: r.id, operationType: r.operationType, delta: r.delta, at: r.at, attributes: r.attributes, ...(r.actor === undefined ? {} : { actor: r.actor }), ...(r.idempotent ? { idempotent: true } : {}) };
+    return { r, original, claimed: columns.some((col) => col.accepts(original)) };
+  });
+  // a column of the package's own that no row on the screen fills is not drawn; a host's columns are the host's to keep
+  const showActor = rows.some((r) => r.actor !== undefined);
+  const showDetails = view.some((v) => !v.claimed && Object.keys(v.r.attributes).length > 0);
   return (
     // tabIndex: the box scrolls sideways on a narrow screen, and a scroll box a keyboard cannot focus cannot be scrolled by one
     <section className="cu-ledger" aria-label={c.ledgerHeading} tabIndex={0} ref={sectionRef}>
@@ -51,45 +58,42 @@ export function LedgerTable({ rows, columns = [], labels, copy, formatTime = def
         <thead>
           <tr>
             <th scope="col">{c.colOperation}</th>
-            <th scope="col">{c.colActor}</th>
+            {/* second, so that a narrow screen shows it without scrolling */}
+            <th scope="col" data-align="end">
+              {c.colChange}
+            </th>
+            {showActor ? <th scope="col">{c.colActor}</th> : null}
             {columns.map((col) => (
               <th key={col.key} scope="col" data-align={col.align ?? "start"}>
                 {col.header}
               </th>
             ))}
-            <th scope="col">{c.colDetails}</th>
-            <th scope="col" data-align="end">
-              {c.colChange}
-            </th>
+            {showDetails ? <th scope="col">{c.colDetails}</th> : null}
             <th scope="col">{c.colWhen}</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => {
-            const original = { id: r.id, operationType: r.operationType, delta: r.delta, at: r.at, attributes: r.attributes, ...(r.actor === undefined ? {} : { actor: r.actor }), ...(r.idempotent ? { idempotent: true } : {}) };
-            const claimed = columns.some((col) => col.accepts(original));
-            return (
-              <tr key={r.id} data-row={r.id}>
-                <td>
-                  <span data-cu="operation">{r.operationType}</span>
-                  {r.idempotent ? <span className="cu-tag" data-cu="deduped">{c.deduped}</span> : null}
+          {view.map(({ r, original, claimed }) => (
+            <tr key={r.id} data-row={r.id}>
+              <td>
+                <span data-cu="operation">{r.operationType}</span>
+                {r.idempotent ? <span className="cu-tag" data-cu="deduped">{c.deduped}</span> : null}
+              </td>
+              <td data-align="end" data-direction={r.direction}>
+                <Figure q={r.delta} labels={labels} signed />
+              </td>
+              {showActor ? <td>{r.actor?.label ?? ""}</td> : null}
+              {columns.map((col) => (
+                <td key={col.key} data-align={col.align ?? "start"}>
+                  {col.accepts(original) ? (col.render(original) as ReactNode) : null}
                 </td>
-                <td>{r.actor?.label ?? ""}</td>
-                {columns.map((col) => (
-                  <td key={col.key} data-align={col.align ?? "start"}>
-                    {col.accepts(original) ? (col.render(original) as ReactNode) : null}
-                  </td>
-                ))}
-                <td>{claimed ? null : <Generic attributes={r.attributes} />}</td>
-                <td data-align="end" data-direction={r.direction}>
-                  <Figure q={r.delta} labels={labels} signed />
-                </td>
-                <td>
-                  <time dateTime={r.at}>{formatTime(r.at)}</time>
-                </td>
-              </tr>
-            );
-          })}
+              ))}
+              {showDetails ? <td>{claimed ? null : <Generic attributes={r.attributes} />}</td> : null}
+              <td>
+                <time dateTime={r.at}>{formatTime(r.at)}</time>
+              </td>
+            </tr>
+          ))}
         </tbody>
       </table>
       {more?.state === "failed" ? (
