@@ -158,6 +158,18 @@ test.describe('layout at real widths', () => {
       expect(scrollWidth, `the page is ${scrollWidth}px wide in a ${clientWidth}px window`).toBeLessThanOrEqual(clientWidth);
     });
   }
+
+  test('390px: a ledger row\'s change is on the screen without scrolling the ledger', async ({ page, request, host }) => {
+    const scope = freshScope();
+    await funded(request, scope, 'ok');
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.goto(screenUrl(host, scope));
+    const change = page.getByRole('row', { name: /llm\.chat/ }).getByText(`${MINUS}660`);
+    await expect(change).toBeVisible();
+
+    const past = await change.evaluate((el) => el.getBoundingClientRect().right - el.closest('.cu-ledger')!.getBoundingClientRect().right);
+    expect(past, `the change ends ${past}px past the ledger's edge`).toBeLessThanOrEqual(0);
+  });
 });
 
 test.describe('accessibility (axe-core, WCAG 2.2 AA and best practice)', () => {

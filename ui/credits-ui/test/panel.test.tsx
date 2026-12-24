@@ -189,6 +189,18 @@ describe("invariant 10 — granted is never inferred from a checkout return", ()
   });
 });
 
+describe("a billing hand-off that fails", () => {
+  test("says billing could not be opened, and does not talk about a checkout", async () => {
+    const f = fakes();
+    f.checkout.portalUrl.mockRejectedValue(new Error("no billing account"));
+    render(panel(f));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Manage billing" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toBe("We could not open billing. Please try again.");
+  });
+});
+
 describe("a panel is never silently empty", () => {
   test("while loading it says so; then it draws the hero, the ceilings, the ledger and the plans", async () => {
     const f = fakes();

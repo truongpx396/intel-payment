@@ -532,3 +532,78 @@ describe("a destination that could run script is not drawn as a link", () => {
     }
   });
 });
+
+describe("a balance ceiling says what it has left to spend", () => {
+  function card(remaining: number, limits = [L.balance, L.daily]) {
+    const snap = panelSnapshot(3);
+    render(<LimitMeters limits={derivePanel(panelSnapshot(3, { balance: { ...snap.balance, remaining: q(remaining) }, limits })).limits} labels={llm} />);
+    return (key: string) => document.querySelector(`[data-limit="${key}"]`)!.textContent;
+  }
+
+  test("what is left, not only that there is no overdraft", () => {
+    expect(card(12_480)("scope_balance")).toContain("12,480 cr available");
+  });
+
+  test("past its floor nothing is available, not a negative amount", () => {
+    expect(card(-660)("scope_balance")).toContain("0 cr available");
+  });
+
+  test("an overdraft that is permitted adds to what is left", () => {
+    expect(card(-100, [{ ...L.balance, cap: q(500), used: q(100) }, L.daily])("scope_balance")).toContain("400 cr available");
+  });
+
+  test("a window ceiling says nothing of the balance", () => {
+    expect(card(12_480)("user_daily")).not.toContain("available");
+  });
+});
+
+describe("the hero says when work is being refused, whichever ceiling is doing it", () => {
+  function hero(limits: ReturnType<typeof panelSnapshot>["limits"]) {
+    const view = derivePanel(panelSnapshot(3, { limits }));
+    render(<BalanceHero hero={view.hero} pools={view.pools} labels={llm} />);
+    return within(screen.getByRole("region", { name: "Balance" })).queryByRole("status")?.textContent ?? null;
+  }
+
+  test("a spent daily cap is said beside a balance that is fine", () => {
+    expect(hero([L.balance, { ...L.daily, used: q(5_000) }])).toBe("Work is being refused — limit reached: Per-user daily.");
+  });
+
+  test("nothing blocked, nothing said", () => {
+    expect(hero([L.balance, L.daily])).toBeNull();
+  });
+
+  test("a per-call wall or one job's budget at its cap does not refuse new work", () => {
+    expect(hero([L.balance, { ...L.call, used: q(500) }, { ...L.job, used: q(100) }])).toBeNull();
+  });
+});
+
+describe("the ledger draws the columns its rows fill, with the change where it is seen", () => {
+  const headers = () => screen.getAllByRole("columnheader").map((h) => h.textContent);
+  const draw = (rows: ReturnType<typeof ledgerRows>) => render(<LedgerTable rows={derivePanel(panelSnapshot(3, { ledger: rows })).ledger} columns={[modelColumn]} labels={llm} />);
+
+  test("the change is beside the operation, where a narrow screen shows it without scrolling", () => {
+    draw(ledgerRows());
+    expect(headers()).toEqual(["Operation", "Change", "By", "Model", "Details", "When"]);
+    expect(document.querySelector('[data-row="r2"]')!.querySelectorAll("td")[1]!.textContent).toBe("−42");
+  });
+
+  test("no one to name and nothing left over: no By column and no Details column", () => {
+    draw([{ ...ledgerRows()[1]! }, { ...ledgerRows()[3]! }]);
+    expect(headers()).toEqual(["Operation", "Change", "Model", "When"]);
+    expect([...document.querySelectorAll("[data-row]")].map((r) => r.querySelectorAll("td").length)).toEqual([4, 4]);
+  });
+});
+
+describe("the chart says which days it covers", () => {
+  const axis = () => [...document.querySelectorAll('[data-cu="spend-axis"] span')].map((s) => s.textContent);
+
+  test("its first and last day are under the line", () => {
+    render(<SpendChart spend={derivePanel(panelSnapshot()).spend} labels={llm} />);
+    expect(axis()).toEqual(["2026-01-01", "2026-01-14"]);
+  });
+
+  test("in the host's words for a day", () => {
+    render(<SpendChart spend={derivePanel(panelSnapshot()).spend} labels={llm} formatDay={(iso) => `day ${iso.slice(8, 10)}`} />);
+    expect(axis()).toEqual(["day 01", "day 14"]);
+  });
+});
