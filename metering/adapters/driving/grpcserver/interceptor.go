@@ -3,7 +3,9 @@ package grpcserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -16,6 +18,23 @@ import (
 )
 
 var errAuthBackend = errors.New("the credential could not be checked")
+
+// RecoveryInterceptor turns a panic anywhere below it into one codes.Internal call, logged with its stack. gRPC recovers
+// none itself, so without it a panic in any handler, or in the authentication before it, ends the process. Chain it first.
+func RecoveryInterceptor(log *slog.Logger) grpc.UnaryServerInterceptor {
+	if log == nil {
+		log = slog.Default()
+	}
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (resp any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("grpc call panicked", "method", info.FullMethod, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+				resp, err = nil, wire.Status(errPanicked).Err()
+			}
+		}()
+		return next(ctx, req)
+	}
+}
 
 // AuthInterceptor authenticates every call. It lifts a Credential off the call — the bearer in the
 // authorization metadata, the client certificates of the TLS handshake the listener already verified —

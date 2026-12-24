@@ -29,6 +29,9 @@ here because leaving it out would be worse.
   or sits behind a proxy that terminates it. Bearer tokens over plaintext on a reachable listener are accepted and **warned
   about at start** (`paymentd` logs the warning once and names the variables); that is a prompt, not a refusal, because a proxy
   that terminates TLS is the normal shape. Be sure the proxy is the only way in.
+- **A gRPC connection is aged out after 30 minutes** (15 idle), with a minute for the calls on it, so a balancer in front
+  spreads callers again after a rollout; a client reconnects by itself. A client may keep its connection alive with pings as
+  often as every 10 s, and one connection multiplexes 1024 calls. These are fixed, not settings.
 - **`PAYMENT_METRICS_ADDR` is its own listener and is never published.** `/metrics` carries no credential and names every realm
   and its traffic. `paymentd` refuses to start with the API on a reachable address and no `PAYMENT_METRICS_ADDR`; the metrics
   listener is plain HTTP, so keeping it off any public network is yours. In the compose stack it is `:9092` and is not in `ports:`

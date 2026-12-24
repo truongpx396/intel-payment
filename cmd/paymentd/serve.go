@@ -17,6 +17,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/truongpx396/intel-payment/billing/adapters/driving/webhookhttp"
 	billingapp "github.com/truongpx396/intel-payment/billing/app"
@@ -33,6 +34,7 @@ import (
 	otelmetrics "github.com/truongpx396/intel-payment/metering/adapters/driven/otel"
 	pgadapter "github.com/truongpx396/intel-payment/metering/adapters/driven/postgres"
 	"github.com/truongpx396/intel-payment/metering/adapters/driven/system"
+	"github.com/truongpx396/intel-payment/metering/adapters/driving/auth"
 	"github.com/truongpx396/intel-payment/metering/adapters/driving/grpcserver"
 	"github.com/truongpx396/intel-payment/metering/adapters/driving/resthandler"
 	"github.com/truongpx396/intel-payment/metering/app"
@@ -309,15 +311,42 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		mux.Handle("GET /metrics", metricsHandler)
 		svc.metrics = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute}
 	}
-	opts := []grpc.ServerOption{grpc.UnaryInterceptor(grpcserver.AuthInterceptor(s.Authenticator, log))}
-	if tlsCfg != nil {
-		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsCfg)))
-	}
-	svc.grpc = grpc.NewServer(opts...)
+	svc.grpc = grpc.NewServer(grpcOptions(s.Authenticator, log, tlsCfg)...)
 	rpc.Register(svc.grpc)
 	entRPC.Register(svc.grpc)
 	ok = true
 	return svc, nil
+}
+
+// The bounds of one gRPC connection. A connection is aged out so that the balancer in front spreads callers again after a
+// rollout, and a caller that pings to keep its connection open is not disconnected for it (the library's default refuses
+// more than one ping in five minutes).
+const (
+	grpcMaxStreams      = 1024             // calls one connection multiplexes; the next waits
+	grpcMinClientPing   = 10 * time.Second // the most often a caller may ping
+	grpcPingAfter       = 2 * time.Minute  // the server pings a connection that has been silent this long,
+	grpcPingTimeout     = 20 * time.Second // and drops it if nothing answers
+	grpcMaxConnIdle     = 15 * time.Minute
+	grpcMaxConnAge      = 30 * time.Minute
+	grpcMaxConnAgeGrace = time.Minute // longer than a request may take, so ageing a connection cuts no call
+)
+
+// grpcOptions is how paymentd serves gRPC: a panic becomes one failed call whatever raised it, then the caller is
+// authenticated.
+func grpcOptions(a auth.Authenticator, log *slog.Logger, tlsCfg *tls.Config) []grpc.ServerOption {
+	opts := []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(grpcserver.RecoveryInterceptor(log), grpcserver.AuthInterceptor(a, log)),
+		grpc.MaxConcurrentStreams(grpcMaxStreams),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: grpcMinClientPing, PermitWithoutStream: true}),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time: grpcPingAfter, Timeout: grpcPingTimeout,
+			MaxConnectionIdle: grpcMaxConnIdle, MaxConnectionAge: grpcMaxConnAge, MaxConnectionAgeGrace: grpcMaxConnAgeGrace,
+		}),
+	}
+	if tlsCfg != nil {
+		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsCfg)))
+	}
+	return opts
 }
 
 // serverTLS is the listeners' TLS configuration, or nil when none is configured. Callers are asked for a

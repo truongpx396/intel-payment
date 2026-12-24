@@ -7,7 +7,9 @@ package entitlementgrpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -75,8 +77,17 @@ func (s *Server) fail(ctx context.Context, op string, err error) error {
 	return st.Err()
 }
 
+// guard turns a panic in a handler into one INTERNAL call, whatever server the service is registered on.
+func (s *Server) guard(ctx context.Context, op string, err *error) {
+	if r := recover(); r != nil {
+		s.cfg.Logger.Log(ctx, slog.LevelError, "entitlement call panicked", "op", op, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+		*err = s.fail(ctx, op, errors.New("handler panicked"))
+	}
+}
+
 // Check implements entitlement.v1.Entitlement.
-func (s *Server) Check(ctx context.Context, req *pb.CheckRequest) (*pb.CheckResponse, error) {
+func (s *Server) Check(ctx context.Context, req *pb.CheckRequest) (_ *pb.CheckResponse, err error) {
+	defer s.guard(ctx, "check", &err)
 	scope, err := entitlementwire.ResolveScope(ctx, s.cfg.Caller, entitlementwire.ScopeFromProto(req.GetScope()))
 	if err != nil {
 		return nil, s.fail(ctx, "check", err)
@@ -89,7 +100,8 @@ func (s *Server) Check(ctx context.Context, req *pb.CheckRequest) (*pb.CheckResp
 }
 
 // Resolve implements entitlement.v1.Entitlement.
-func (s *Server) Resolve(ctx context.Context, req *pb.ResolveRequest) (*pb.ResolveResponse, error) {
+func (s *Server) Resolve(ctx context.Context, req *pb.ResolveRequest) (_ *pb.ResolveResponse, err error) {
+	defer s.guard(ctx, "resolve", &err)
 	scope, err := entitlementwire.ResolveScope(ctx, s.cfg.Caller, entitlementwire.ScopeFromProto(req.GetScope()))
 	if err != nil {
 		return nil, s.fail(ctx, "resolve", err)
