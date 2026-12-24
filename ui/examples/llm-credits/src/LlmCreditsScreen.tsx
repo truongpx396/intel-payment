@@ -1,8 +1,9 @@
 import { CreditsPanel, type Scope } from "@intel-payment/credits-ui";
 import "@intel-payment/credits-ui/theme.css";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import "./tokens.css";
 import { modelColumn, tokensColumn } from "./columns.js";
+import { formatInstant } from "./dates.js";
 import { llmLabels } from "./labels.js";
 import { OrgPlanPointer, type OrganisationPlan } from "./OrgPlanPointer.js";
 import { RestCheckoutSource, RestCreditsSource } from "./RestCreditsSource.js";
@@ -34,22 +35,25 @@ export interface LlmCreditsScreenProps {
   readonly days?: number;
   /** How many ledger rows a page holds, on the snapshot and on every older page; the server's default when unset. */
   readonly pageSize?: number;
+  /** The zone times and dates are written in; the viewer's when unset. */
+  readonly timeZone?: string;
 }
 
 const here = (query: string) => `${window.location.origin}${window.location.pathname}${query}`;
 
 /** The LLM-credits product, assembled: its unit, its columns, its names, its remedy, its way to the server. No component is edited. */
-export function LlmCreditsScreen({ baseUrl, scope, currency, fetch: f, returnedFromCheckout, topUpHref = "/billing", organisation, canPurchase = true, navigate, member, days, pageSize }: LlmCreditsScreenProps) {
+export function LlmCreditsScreen({ baseUrl, scope, currency, fetch: f, returnedFromCheckout, topUpHref = "#cu-billing", organisation, canPurchase = true, navigate, member, days, pageSize, timeZone }: LlmCreditsScreenProps) {
   const memberKind = member?.kind;
   const memberId = member?.id;
   const source = useMemo(
-    () => new RestCreditsSource({ baseUrl, ...(f === undefined ? {} : { fetch: f }), ...(memberKind === undefined || memberId === undefined ? {} : { member: { kind: memberKind, id: memberId } }), ...(days === undefined ? {} : { days }), ...(pageSize === undefined ? {} : { pageSize }) }),
-    [baseUrl, f, memberKind, memberId, days, pageSize],
+    () => new RestCreditsSource({ baseUrl, ...(f === undefined ? {} : { fetch: f }), ...(memberKind === undefined || memberId === undefined ? {} : { member: { kind: memberKind, id: memberId } }), ...(days === undefined ? {} : { days }), ...(pageSize === undefined ? {} : { pageSize }), ...(timeZone === undefined ? {} : { timeZone }), subscriptionNotices: organisation === undefined }),
+    [baseUrl, f, memberKind, memberId, days, pageSize, timeZone, organisation === undefined],
   );
   const checkout = useMemo(
-    () => (organisation === undefined ? new RestCheckoutSource({ baseUrl, ...(f === undefined ? {} : { fetch: f }), currency, successUrl: here("?checkout=done"), cancelUrl: here(""), returnUrl: here(""), canPurchase, ...(canPurchase ? {} : { cannotPurchaseReason: "Only an owner can change the plan.", requestPath: { label: "Ask an owner", href: "/members" } }) }) : undefined),
-    [baseUrl, f, currency, organisation, canPurchase],
+    () => (organisation === undefined ? new RestCheckoutSource({ baseUrl, ...(f === undefined ? {} : { fetch: f }), ...(timeZone === undefined ? {} : { timeZone }), currency, successUrl: here("?checkout=done"), cancelUrl: here(""), returnUrl: here(""), canPurchase, ...(canPurchase ? {} : { cannotPurchaseReason: "Only an owner can change the plan.", requestPath: { label: "Ask an owner", href: "/members" } }) }) : undefined),
+    [baseUrl, f, currency, organisation, canPurchase, timeZone],
   );
+  const formatTime = useCallback((iso: string) => formatInstant(iso, timeZone), [timeZone]);
   return (
     <CreditsPanel
       source={source}
@@ -57,6 +61,7 @@ export function LlmCreditsScreen({ baseUrl, scope, currency, fetch: f, returnedF
       labels={llmLabels}
       copy={copy}
       columns={[modelColumn, tokensColumn]}
+      formatTime={formatTime}
       checkout={checkout}
       billing={organisation === undefined ? undefined : { planCard: <OrgPlanPointer {...organisation} /> }}
       returnedFromCheckout={returnedFromCheckout}

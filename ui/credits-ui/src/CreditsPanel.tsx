@@ -311,7 +311,8 @@ export function CreditsPanel({ source, scope, labels, columns, checkout, billing
         sectionRef={ledgerRef}
       />
       {billingNode !== null ? (
-        <section aria-label={c.billingHeading}>
+        // the id is what a remedy on this page links to ("Top up" leads here)
+        <section id="cu-billing" aria-label={c.billingHeading}>
           <h2 className="cu-heading">{c.billingHeading}</h2>
           {billingNode}
         </section>

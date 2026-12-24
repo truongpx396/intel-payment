@@ -15,7 +15,8 @@ import {
   type PlanOffer,
   type Scope,
 } from "@intel-payment/credits-ui";
-import { humanize, limitLabels, poolLabels } from "./labels.js";
+import { featureLabels, humanize, limitLabels, poolLabels } from "./labels.js";
+import { ALREADY_SUBSCRIBED, currentPlanLine, isLive, subscriptionNotices, type Subscription } from "./subscription.js";
 
 export class WireError extends Error {
   readonly path: string;
@@ -125,6 +126,7 @@ export function toOffers(wire: unknown, currency: string, currentPlan: string | 
     const interval = optStr(o.interval, `${path}.interval`);
     if (interval !== undefined && interval !== "month" && interval !== "year") throw new WireError(`${path}.interval`, `"${interval}" is not month or year`);
     const minor = rec(o.prices ?? {}, `${path}.prices`)[currency];
+    const features = o.entitlements === undefined || o.entitlements === null ? [] : toFeatures(o.entitlements, `${path}.entitlements`);
     return {
       code,
       name: str(o.name, `${path}.name`),
@@ -132,19 +134,10 @@ export function toOffers(wire: unknown, currency: string, currentPlan: string | 
       price: minor === undefined ? null : { minor: int(minor, `${path}.prices.${currency}`), currency },
       ...(interval === undefined ? {} : { interval }),
       creditAllotment: o.credit_allotment === null || o.credit_allotment === undefined ? null : int(o.credit_allotment, `${path}.credit_allotment`),
+      ...(features.length === 0 ? {} : { features }),
       ...(currentPlan === code ? { current: true } : {}),
     };
   });
-}
-
-/** GET /v1/subscription: the live subscription, else the newest the scope ever had, else null. */
-export interface Subscription {
-  readonly planCode: string;
-  readonly status: string;
-  /** Absent when the server has no period for it (it sends the zero time). */
-  readonly periodEnd?: string;
-  readonly cancelAtPeriodEnd: boolean;
-  readonly graceUntil?: string;
 }
 
 export function toSubscription(wire: unknown): Subscription | null {
@@ -161,12 +154,29 @@ export function toSubscription(wire: unknown): Subscription | null {
   };
 }
 
-// The statuses the server counts as a scope's one live subscription (billing/domain Sub.Live).
-const LIVE: ReadonlySet<string> = new Set(["trialing", "active", "past_due", "paused"]);
-export const isLive = (s: Subscription | null): s is Subscription => s !== null && LIVE.has(s.status);
+const grouped = new Intl.NumberFormat("en-US");
 
-// A subscription checkout makes a new subscription at the provider, so a scope that has one is not sold another: it is changed, not bought.
-const ALREADY_SUBSCRIBED = "You already have a subscription. Change or cancel it with Manage billing.";
+// What a plan unlocks, as a person reads it. A flag that is off is not a benefit, and a kind this screen has no words for is not advertised.
+function toFeatures(v: unknown, path: string): NonNullable<PlanOffer["features"]> {
+  return arr(v, path).flatMap((e, i) => {
+    const at = `${path}[${i}]`;
+    const o = rec(e, at);
+    const key = str(o.key, `${at}.key`);
+    const label = featureLabels[key] ?? humanize(key);
+    switch (str(o.kind, `${at}.kind`)) {
+      case "flag":
+        return o.value === true ? [{ label, value: "Included" }] : [];
+      case "quota": {
+        const n = int(o.value, `${at}.value`);
+        return [{ label, value: n === -1 ? "Unlimited" : grouped.format(n) }];
+      }
+      case "enum":
+        return [{ label, value: str(o.value, `${at}.value`) }];
+      default:
+        return [];
+    }
+  });
+}
 
 /** GET /v1/fulfilment. The server has no retry address; a host that has one passes it. */
 export function toFulfilment(wire: unknown, retryHref?: string): FulfilmentState {
@@ -195,6 +205,8 @@ export interface RestOptions {
   /** Where the host's proxy is mounted; it forwards /v1/… to the service, one to one, behind the host's session. */
   readonly baseUrl: string;
   readonly fetch?: typeof fetch;
+  /** The zone dates are written in; the viewer's when unset. */
+  readonly timeZone?: string;
 }
 
 class Http {
@@ -235,6 +247,11 @@ export interface RestCreditsOptions extends RestOptions {
   readonly days?: number;
   /** The ledger page size. Not sent unless set, for the same reason. */
   readonly pageSize?: number;
+  /**
+   * Also read the scope's subscription, and put what needs attention on the snapshot as notices. Never for a member's view, and never at the
+   * balance's cost: a subscription that cannot be read is a warning not shown.
+   */
+  readonly subscriptionNotices?: boolean;
 }
 
 export class RestCreditsSource implements CreditsSource {
@@ -256,7 +273,12 @@ export class RestCreditsSource implements CreditsSource {
     };
   }
   async load(scope: Scope): Promise<CreditsSnapshot> {
-    return toSnapshot(await this.#http.get("/v1/credits", this.#params(scope)));
+    const credits = this.#http.get("/v1/credits", this.#params(scope));
+    if (this.#o.subscriptionNotices !== true || this.#o.member !== undefined) return toSnapshot(await credits);
+    const [wire, subscription] = await Promise.all([credits, this.#http.get("/v1/subscription", scopeParams(scope)).then(toSubscription).catch(() => null)]);
+    const snapshot = toSnapshot(wire);
+    const notices = subscriptionNotices(subscription, this.#o.timeZone);
+    return notices.length === 0 ? snapshot : { ...snapshot, notices: [...(snapshot.notices ?? []), ...notices] };
   }
   /** An older page is the same endpoint with the cursor: the contract's snapshot, of which the page is the ledger. */
   async moreLedger(scope: Scope, cursor: string): Promise<LedgerPage> {
@@ -293,9 +315,11 @@ export class RestCheckoutSource implements CheckoutSource {
     // a scope that has never subscribed has none, and the server says null; one that is over is not the current plan
     const sub = toSubscription(subscription);
     const live = isLive(sub);
-    const offers = toOffers(plans, this.#o.currency, live ? sub.planCode : null).map((o) =>
-      live && o.kind === "subscription" && o.current !== true && o.price !== null ? { ...o, blocked: { reason: ALREADY_SUBSCRIBED } } : o,
-    );
+    const line = live ? currentPlanLine(sub, this.#o.timeZone) : undefined;
+    const offers = toOffers(plans, this.#o.currency, live ? sub.planCode : null).map((o) => {
+      if (o.current === true) return line === undefined ? o : { ...o, tagline: line };
+      return live && o.kind === "subscription" && o.price !== null ? { ...o, blocked: { reason: ALREADY_SUBSCRIBED } } : o;
+    });
     this.#kinds.clear();
     // only what was offered for sale can be started
     for (const o of offers) if (o.current !== true && o.blocked === undefined) this.#kinds.set(o.code, o.kind);
