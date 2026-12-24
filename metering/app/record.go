@@ -83,11 +83,27 @@ func (m *meter) checkFresh(e domain.Event) error {
 	return nil
 }
 
+// unknownRateKey labels a price error whose rate key is not on the card.
+const unknownRateKey = "(unknown)"
+
+// rateKeyLabel is the rate key as a metric label. A rate key is whatever the caller sends, so it names a series only
+// when the card prices it, which bounds the series by configuration. Any other is logged, once per realm per window.
+func (m *meter) rateKeyLabel(card domain.RateCard, e domain.Event) string {
+	if len(card.Rates(e.RateKey)) > 0 {
+		return e.RateKey
+	}
+	if m.warn.allow("unpriced|" + string(e.Scope.Realm)) {
+		m.log.Debug("usage could not be priced and its rate key is not on the card", "realm", e.Scope.Realm, "rate_key", e.RateKey)
+	}
+	return unknownRateKey
+}
+
 // price resolves the realm's active card and its pricer, and prices the event. Every failure here
 // fails CLOSED and is counted: pricing at zero, or guessing, would under-bill silently.
 func (m *meter) price(ctx context.Context, e domain.Event) (domain.Price, error) {
+	var card domain.RateCard
 	fail := func(reason string, err error) (domain.Price, error) {
-		m.met.Count(ports.MetricPriceError, 1, ports.Labels{"realm": string(e.Scope.Realm), "rate_key": e.RateKey, "reason": reason})
+		m.met.Count(ports.MetricPriceError, 1, ports.Labels{"realm": string(e.Scope.Realm), "rate_key": m.rateKeyLabel(card, e), "reason": reason})
 		return domain.Price{}, err
 	}
 	card, err := m.d.RateCards.Active(ctx, e.Scope.Realm)

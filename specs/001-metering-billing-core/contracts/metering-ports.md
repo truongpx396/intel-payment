@@ -1562,7 +1562,7 @@ Invariant 15 requires that every terminal state be observable, which means the m
 | `metering_suspense_open` | gauge (`realm`, `reason`) | open suspense entries. Anything older than a minute is a correction that is not landing |
 | `metering_transfer_in_transit_age_seconds` | gauge (`realm`) | the oldest transfer in transit; beyond `TransferTransitAlarm` it pages |
 | `metering_rehydrate_total` | counter (`realm`, `cause`) | `new_scope` is normal; `stale` follows a generation bump |
-| `metering_price_error_total` | counter (`realm`, `rate_key`, `reason`) | fail-closed pricing refusing real traffic — usually a card missing a newly launched SKU |
+| `metering_price_error_total` | counter (`realm`, `rate_key`, `reason`) | fail-closed pricing refusing real traffic — usually a card missing a newly launched SKU. `rate_key` is the caller's only when the active card prices it, and `(unknown)` otherwise, so an unbounded caller value never makes a series; the raw key is logged at debug level |
 | `metering_stale_event_total` | counter (`realm`) | events refused as older than the dedup window — a producer retrying far too late |
 | `metering_default_partition_rows` | gauge (`table`) | rows in a DEFAULT partition: the partition tick is behind, and must be fixed before a partition can be created for that range |
 | `metering_effect_failed_total` | counter (`kind`) | a follow-up to a booking (a transfer's second leg, a correction, a balance-low notification) failed after the commit. A sweep finishes it; a rising count means the hot tier is refusing the writer |

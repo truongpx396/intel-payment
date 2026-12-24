@@ -94,7 +94,7 @@ func runWorker(ctx context.Context, s settings, log *slog.Logger, getenv func(st
 	}
 	deps := app.Deps{
 		Pricers: wiring.Pricers(cfg.MaxOperationAmount), Balance: st.Hot, Books: st.Books, Limits: st.Config, Pools: st.Config, RateCards: st.Config,
-		Journal: st.Journal, Bus: bus, Stream: stream, Clock: system.Clock{}, IDs: &system.IDs{}, Metrics: metrics,
+		Journal: st.Journal, Bus: bus, Stream: stream, Clock: system.Clock{}, IDs: &system.IDs{}, Metrics: metrics, Log: log,
 	}
 	if cfg.LedgerGranularity == metering.GranularityRollup {
 		deps.Archive = pgarchive.New(st.Pool)
