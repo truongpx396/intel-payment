@@ -59,3 +59,23 @@ func TestTheCoalescerKeepsWhatIsStillInsideItsWindowWhenItCleansUp(t *testing.T)
 		t.Fatal("scope-0 published 30s ago and is still inside its minute: the cleanup must not have forgotten it")
 	}
 }
+
+// A storm of denials over more scopes than anyone would keep, all inside one window: what is remembered stays bounded,
+// and it is the oldest that is forgotten.
+func TestTheCoalescerStaysBoundedInsideOneWindow(t *testing.T) {
+	t.Parallel()
+	const bound, storm = 1 << 15, 40_000
+	clk := &stepClock{now: time.Unix(1_700_000_000, 0)}
+	c := newCoalescer(clk, time.Minute)
+	for i := range storm {
+		if !c.allow(fmt.Sprintf("scope-%d", i)) {
+			t.Fatalf("scope-%d was suppressed the first time it spoke", i)
+		}
+	}
+	if n := len(c.last); n > bound {
+		t.Fatalf("remembers %d keys, bound %d", n, bound)
+	}
+	if c.allow(fmt.Sprintf("scope-%d", storm-1)) {
+		t.Fatal("the last to publish is forgotten")
+	}
+}
