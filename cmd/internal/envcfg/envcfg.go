@@ -281,6 +281,11 @@ type Payments struct {
 	EventRetention   time.Duration // PAYMENT_PAYMENT_EVENT_RETENTION: how long a processed webhook event is kept
 	// Underpayment is PAYMENT_UNDERPAYMENT_POLICY: what a payment that settled for less than its plan costs comes to.
 	Underpayment billing.UnderpaymentPolicy
+	// PayPalVerifyPerSecond is PAYMENT_PAYPAL_VERIFY_PER_SECOND: how many of an account's deliveries are sent to PayPal to
+	// be verified each second.
+	PayPalVerifyPerSecond int
+	// MaxParked is PAYMENT_WEBHOOK_MAX_PARKED: how many deliveries nobody could verify one account holds.
+	MaxParked int
 }
 
 // The bounds of Payments, each with the reason it is there.
@@ -289,12 +294,24 @@ const (
 	maxWebhookTick      = time.Minute        // a customer who paid waits up to this long for credits
 	minEventRetention   = 7 * 24 * time.Hour // a provider redelivers for days; the inbox is what makes a redelivery a no-op
 	maxGraceDays        = 365
+	maxVerifyPerSecond  = 1000
 )
 
 // Payments reads the payment layer's settings. An unusable value is reported, never replaced by a default nobody chose.
 func (r *Reader) Payments() Payments {
 	p := Payments{WebhookTolerance: 5 * time.Minute, DunningGrace: 7 * 24 * time.Hour, WebhookTick: 5 * time.Second, EventRetention: 90 * 24 * time.Hour,
-		Underpayment: billing.UnderpaymentHoldZero}
+		Underpayment: billing.UnderpaymentHoldZero, PayPalVerifyPerSecond: 10, MaxParked: 1000}
+
+	before := len(r.errs)
+	r.Int("PAYMENT_PAYPAL_VERIFY_PER_SECOND", &p.PayPalVerifyPerSecond)
+	if len(r.errs) == before && (p.PayPalVerifyPerSecond < 1 || p.PayPalVerifyPerSecond > maxVerifyPerSecond) {
+		r.Fail("PAYMENT_PAYPAL_VERIFY_PER_SECOND", "must be from 1 to 1000: none would verify nothing, and each one is a call to PayPal")
+	}
+	before = len(r.errs)
+	r.Int("PAYMENT_WEBHOOK_MAX_PARKED", &p.MaxParked)
+	if len(r.errs) == before && p.MaxParked < 1 {
+		r.Fail("PAYMENT_WEBHOOK_MAX_PARKED", "must be at least 1: a delivery PayPal could not verify has to wait somewhere")
+	}
 
 	if v := r.Str("PAYMENT_UNDERPAYMENT_POLICY"); v != "" {
 		if policy := billing.UnderpaymentPolicy(v); policy.Valid() {
@@ -304,7 +321,7 @@ func (r *Reader) Payments() Payments {
 		}
 	}
 
-	before := len(r.errs)
+	before = len(r.errs)
 	r.PositiveDuration("PAYMENT_WEBHOOK_TOLERANCE", &p.WebhookTolerance, "a tolerance of nothing rejects every delivery")
 	if len(r.errs) == before && p.WebhookTolerance > maxWebhookTolerance {
 		r.Fail("PAYMENT_WEBHOOK_TOLERANCE", "must be at most 1h: a wider window makes a captured delivery replayable for that long")

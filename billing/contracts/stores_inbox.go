@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -92,6 +93,9 @@ func persist(t testing.TB, in ports.Inbox, e domain.Event) bool {
 
 // CaseStaleLease is the inbox contract's case for a processor that outlived its lease.
 const CaseStaleLease = "a failure from a lapsed lease is refused and leaves what the event has become, and a success is kept"
+
+// CaseParkedBound is the inbox contract's case for the bound on what nobody has verified.
+const CaseParkedBound = "an account holds a bounded number of parked deliveries, and one already held still succeeds"
 
 // InboxCases are the subtests of InboxContract (payments invariants 5, 6, 14; D34).
 func InboxCases() []StoreCase[InboxFactory] {
@@ -218,6 +222,38 @@ func InboxCases() []StoreCase[InboxFactory] {
 			}
 			if _, ok, _ := in.Oldest(Ctx()); ok {
 				t.Fatal("a dead event still counts as waiting to be fulfilled: it would pin the age gauge forever")
+			}
+		}},
+		{CaseParkedBound, func(t testing.TB, mk InboxFactory) {
+			in := mk(t, mcontracts.NewFakeClock(Start), 5)
+			park := func(account string, i int) error {
+				return in.Park(Ctx(), ProviderName, account, fmt.Sprintf("parked:%d", i), []byte("body"), http.Header{})
+			}
+			for i := range ParkedBound {
+				if err := park(AccountID, i); err != nil {
+					t.Fatalf("delivery %d of %d: %v", i+1, ParkedBound, err)
+				}
+			}
+			if err := park(AccountID, ParkedBound); !errors.Is(err, domain.ErrParkedFull) {
+				t.Fatalf("delivery %d = %v, want ErrParkedFull: what nobody verified is bounded", ParkedBound+1, err)
+			}
+			if err := park(AccountID, 0); err != nil {
+				t.Fatalf("a redelivery of one already held = %v, want it to succeed", err)
+			}
+			if err := park(OtherAccountID, ParkedBound); err != nil {
+				t.Fatalf("another account's delivery = %v: one account's flood must not fill another's room", err)
+			}
+			held, err := in.LeaseParked(Ctx(), 1, time.Minute)
+			if err != nil || len(held) != 1 {
+				t.Fatalf("lease = %v, %v", held, err)
+			}
+			if err := in.Reject(Ctx(), held[0].ID, "invalid_signature"); err != nil {
+				t.Fatal(err)
+			}
+			if held[0].Account == AccountID {
+				if err := park(AccountID, ParkedBound+1); err != nil {
+					t.Fatalf("after one was rejected, the next = %v, want room for it", err)
+				}
 			}
 		}},
 		{CaseStaleLease, func(t testing.TB, mk InboxFactory) {

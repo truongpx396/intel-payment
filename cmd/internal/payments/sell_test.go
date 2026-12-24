@@ -20,7 +20,7 @@ import (
 func common(t *testing.T) payments.Common {
 	t.Helper()
 	h := contracts.NewHarness()
-	return payments.Common{Books: payments.OpenBooks(nil, h.Clock), Getenv: env(nil), Clock: h.Clock, Settings: envcfg.Payments{WebhookTolerance: 5 * time.Minute}}
+	return payments.Common{Books: payments.OpenBooks(nil, h.Clock, envcfg.Payments{}), Getenv: env(nil), Clock: h.Clock, Settings: envcfg.Payments{WebhookTolerance: 5 * time.Minute}}
 }
 
 func TestPaymentdServesEveryPaymentRouteOfTheContract(t *testing.T) {

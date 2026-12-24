@@ -44,12 +44,16 @@ type Config struct {
 	// Tolerance is how far a delivery's transmission time may be from its arrival, in either direction (default
 	// DefaultTolerance).
 	Tolerance time.Duration
+	// VerifyPerSecond is how many deliveries of one account are sent to PayPal to be verified each second, sustained,
+	// with five seconds' worth at once (default DefaultVerifyPerSecond). Past it a delivery is ErrVerificationThrottled.
+	VerifyPerSecond int
 }
 
 // Provider is the PayPal adapter.
 type Provider struct {
 	cfg      Config
 	override string
+	verifies *budget
 
 	mu     sync.Mutex
 	tokens map[string]token // by account and client id
@@ -77,6 +81,9 @@ func New(cfg Config) (*Provider, error) {
 	if cfg.Tolerance < 0 {
 		errs = append(errs, errors.New("the transmission tolerance cannot be negative"))
 	}
+	if cfg.VerifyPerSecond < 0 || cfg.VerifyPerSecond > int(time.Second) {
+		errs = append(errs, errors.New("the verifications per second cannot be negative, or more than one a nanosecond"))
+	}
 	if cfg.BaseURL != "" {
 		if u, err := url.Parse(cfg.BaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			errs = append(errs, fmt.Errorf("the base URL %q is not an http(s) URL", cfg.BaseURL))
@@ -91,7 +98,10 @@ func New(cfg Config) (*Provider, error) {
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Provider{cfg: cfg, override: strings.TrimRight(cfg.BaseURL, "/"), tokens: map[string]token{}}, nil
+	if cfg.VerifyPerSecond == 0 {
+		cfg.VerifyPerSecond = DefaultVerifyPerSecond
+	}
+	return &Provider{cfg: cfg, override: strings.TrimRight(cfg.BaseURL, "/"), verifies: newBudget(cfg.VerifyPerSecond), tokens: map[string]token{}}, nil
 }
 
 // Name implements ports.PaymentProvider.

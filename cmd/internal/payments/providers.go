@@ -17,6 +17,8 @@ type ProviderDeps struct {
 	Clock   mports.Clock
 	// Tolerance is how far a signature's timestamp may be from when the delivery arrived (0: each adapter's own default).
 	Tolerance time.Duration
+	// PayPalVerifyPerSecond is the budget of PayPal verify calls by account (0: the adapter's own default).
+	PayPalVerifyPerSecond int
 }
 
 // Providers is the registry of every provider adapter the repository has, which is what a route's {provider} names. A
@@ -31,7 +33,7 @@ func Providers(d ProviderDeps) (ports.Providers, error) {
 	if err != nil {
 		return nil, err
 	}
-	pp, err := paypal.New(paypal.Config{Secrets: d.Secrets, Catalog: d.Catalog, Clock: d.Clock, Tolerance: d.Tolerance})
+	pp, err := paypal.New(paypal.Config{Secrets: d.Secrets, Catalog: d.Catalog, Clock: d.Clock, Tolerance: d.Tolerance, VerifyPerSecond: d.PayPalVerifyPerSecond})
 	if err != nil {
 		return nil, err
 	}

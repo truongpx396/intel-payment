@@ -133,6 +133,8 @@ Read by `paymentd` (the webhook door) and `payment-worker` (everything after it)
 
 | Variable | Default | Failure mode if wrong |
 |---|---|---|
+| `PAYMENT_PAYPAL_VERIFY_PER_SECOND` | `10` | PayPal verifies a delivery by being asked, and the webhook route is anyone's to post to: this is how many of one account's deliveries are sent to PayPal each second, with five seconds' worth at once, **in each process**. Past it a delivery is answered `503` and PayPal sends it again. 1 to 1000; raise it if `billing_webhook_refused_total{reason="throttled"}` rises on your own traffic |
+| `PAYMENT_WEBHOOK_MAX_PARKED` | `1000` | How many deliveries nobody could verify (PayPal unreachable) one account holds, waiting to be tried again. Past it a new one is answered `503` and the provider sends it again. At least 1 |
 | `PAYMENT_WEBHOOK_TOLERANCE` | `5m` | How far a signature's timestamp may be from **when the delivery arrived**. Positive, at most `1h`: nothing rejects every delivery, and a wider window makes a captured delivery replayable for that long. A parked delivery is judged as of its arrival, so an outage longer than this does not turn it into a replay |
 | `PAYMENT_WEBHOOK_TICK_INTERVAL` | `5s` | `payment-worker`: how often the webhook inbox is worked and parked deliveries are verified again. A customer who has paid waits at most this long for their credits. Positive, at most `1m` |
 

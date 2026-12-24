@@ -27,7 +27,7 @@ func TestThePaymentDefaultsAreTheDocumentedOnes(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := envcfg.Payments{WebhookTolerance: 5 * time.Minute, DunningGrace: 7 * 24 * time.Hour, WebhookTick: 5 * time.Second, EventRetention: 90 * 24 * time.Hour,
-		Underpayment: billing.UnderpaymentHoldZero}
+		Underpayment: billing.UnderpaymentHoldZero, PayPalVerifyPerSecond: 10, MaxParked: 1000}
 	if p != want {
 		t.Fatalf("defaults %+v, want %+v", p, want)
 	}
@@ -38,12 +38,13 @@ func TestEveryPaymentVariableLandsInItsField(t *testing.T) {
 	p, err := read(map[string]string{
 		"PAYMENT_WEBHOOK_TOLERANCE": "90s", "PAYMENT_DUNNING_GRACE_DAYS": "3", "PAYMENT_WEBHOOK_TICK_INTERVAL": "750ms",
 		"PAYMENT_PAYMENT_EVENT_RETENTION": "30d", "PAYMENT_UNDERPAYMENT_POLICY": "hold",
+		"PAYMENT_PAYPAL_VERIFY_PER_SECOND": "25", "PAYMENT_WEBHOOK_MAX_PARKED": "200",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := envcfg.Payments{WebhookTolerance: 90 * time.Second, DunningGrace: 3 * 24 * time.Hour, WebhookTick: 750 * time.Millisecond, EventRetention: 30 * 24 * time.Hour,
-		Underpayment: billing.UnderpaymentHold}
+		Underpayment: billing.UnderpaymentHold, PayPalVerifyPerSecond: 25, MaxParked: 200}
 	if p != want {
 		t.Fatalf("got %+v, want %+v", p, want)
 	}
@@ -79,6 +80,9 @@ func TestAnUnusablePaymentValueStopsTheServiceNamingTheVariable(t *testing.T) {
 		// default nobody chose: that is how a deployment that meant "hold" would find out it was granting.
 		{"PAYMENT_UNDERPAYMENT_POLICY", "hold-all"}, {"PAYMENT_UNDERPAYMENT_POLICY", "HOLD"}, {"PAYMENT_UNDERPAYMENT_POLICY", "none"},
 		{"PAYMENT_UNDERPAYMENT_POLICY", "true"}, {"PAYMENT_UNDERPAYMENT_POLICY", "hold zero"},
+		// No verifications verifies nothing; a bound of nothing leaves what PayPal could not verify nowhere to wait.
+		{"PAYMENT_PAYPAL_VERIFY_PER_SECOND", "0"}, {"PAYMENT_PAYPAL_VERIFY_PER_SECOND", "-1"}, {"PAYMENT_PAYPAL_VERIFY_PER_SECOND", "1001"},
+		{"PAYMENT_PAYPAL_VERIFY_PER_SECOND", "2.5"}, {"PAYMENT_WEBHOOK_MAX_PARKED", "0"}, {"PAYMENT_WEBHOOK_MAX_PARKED", "lots"},
 	} {
 		_, err := read(map[string]string{tc.name: tc.value})
 		if err == nil {

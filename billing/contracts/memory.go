@@ -228,6 +228,9 @@ type InboxRow struct {
 	ParkedHeader http.Header
 }
 
+// ParkedBound is how many unverified deliveries one account holds at most, unless an inbox is told otherwise.
+const ParkedBound = 1000
+
 // MemInbox is the webhook queue in memory. The exported flags break it in the ways the ingress suite must be
 // able to see: a store that lies about persisting, one that refuses a duplicate, one that loses a parked body.
 type MemInbox struct {
@@ -246,6 +249,8 @@ type MemInbox struct {
 	AckOnLease bool
 	// UnfencedFailure records a failure from a processor whose lease another has since taken over.
 	UnfencedFailure bool
+	// UnboundedParking stores every unverified delivery, however many an account already holds.
+	UnboundedParking bool
 
 	mu          sync.Mutex
 	gate        *leaseGate
@@ -343,6 +348,15 @@ func (m *MemInbox) Park(_ context.Context, provider domain.Provider, account, ev
 	k := inboxKey(account, eventID)
 	if _, dup := m.byKey[k]; dup {
 		return nil
+	}
+	parked := 0
+	for _, r := range m.rows {
+		if r.Status == RowUnverifiable && r.Account == account {
+			parked++
+		}
+	}
+	if parked >= ParkedBound && !m.UnboundedParking {
+		return fmt.Errorf("%w: account %s holds %d", domain.ErrParkedFull, account, parked)
 	}
 	now := m.clock.Now()
 	r := &InboxRow{ID: m.newID(), Status: RowUnverifiable, NextAttemptAt: now, ReceivedAt: now, Provider: provider, Account: account,

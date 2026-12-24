@@ -17,6 +17,7 @@ const (
 	MetricWebhookFailed       = "billing_webhook_failed_total"        // counter (provider)
 	MetricWebhookDead         = "billing_webhook_dead_total"          // counter (provider) — pages
 	MetricWebhookLeaseLost    = "billing_webhook_lease_lost_total"    // counter (provider)
+	MetricWebhookRefused      = "billing_webhook_refused_total"       // counter (provider, reason: throttled|parked_full)
 	MetricWebhookForeignRealm = "billing_webhook_foreign_realm_total" // counter (provider) — a SECURITY event
 	MetricPaymentUnderpaid    = "billing_payment_underpaid_total"     // counter (provider, outcome: held|granted)
 	MetricAutoRecharge        = "billing_autorecharge_total"          // counter (result)
@@ -44,6 +45,8 @@ var MetricCatalog = []mports.MetricDef{
 		Help: "Inbox events that failed every attempt: a verified payment event no one has fulfilled"},
 	{Name: MetricWebhookLeaseLost, Kind: mports.KindCounter, Labels: []string{"provider"}, Unit: "{attempt}",
 		Help: "Failed attempts reported after the lease had been taken over, so not recorded: processing that outlives the lease"},
+	{Name: MetricWebhookRefused, Kind: mports.KindCounter, Labels: []string{"provider", "reason"}, Unit: "{delivery}",
+		Help: "Deliveries answered 503 unread: the verification budget was spent, or the account holds all the parked deliveries it may"},
 	{Name: MetricWebhookForeignRealm, Kind: mports.KindCounter, Labels: []string{"provider"}, Unit: "{event}",
 		Help: "Verified events whose customer resolves to a realm their account does not serve: a security event"},
 	{Name: MetricPaymentUnderpaid, Kind: mports.KindCounter, Labels: []string{"provider", "outcome"}, Unit: "{payment}",

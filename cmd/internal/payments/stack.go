@@ -28,10 +28,10 @@ type Books struct {
 }
 
 // OpenBooks returns the stores of a database. Opening them dials nothing: the pool is the caller's.
-func OpenBooks(pool *pgxpool.Pool, clock mports.Clock) *Books {
+func OpenBooks(pool *pgxpool.Pool, clock mports.Clock, s envcfg.Payments) *Books {
 	return &Books{
 		Accounts: pgbilling.NewAccounts(pool), Customers: pgbilling.NewCustomers(pool), Catalog: pgbilling.NewCatalog(pool),
-		Payments: pgbilling.NewPayments(pool), Subs: pgbilling.NewSubs(pool), Inbox: pgbilling.NewInbox(pool, clock, pgbilling.InboxOptions{}),
+		Payments: pgbilling.NewPayments(pool), Subs: pgbilling.NewSubs(pool), Inbox: pgbilling.NewInbox(pool, clock, pgbilling.InboxOptions{MaxParked: s.MaxParked}),
 		Recharges: pgbilling.NewAutoRecharges(pool), Config: pgbilling.NewConfigWriter(pool),
 	}
 }
@@ -51,7 +51,7 @@ type Common struct {
 
 // providers is the registry both stages verify with.
 func (c Common) providers() (ports.Providers, error) {
-	return Providers(ProviderDeps{Secrets: NewSecrets(c.Getenv), Catalog: c.Books.Catalog, Clock: c.Clock, Tolerance: c.Settings.WebhookTolerance})
+	return Providers(ProviderDeps{Secrets: NewSecrets(c.Getenv), Catalog: c.Books.Catalog, Clock: c.Clock, Tolerance: c.Settings.WebhookTolerance, PayPalVerifyPerSecond: c.Settings.PayPalVerifyPerSecond})
 }
 
 func (c Common) ingress(providers ports.Providers) (*app.Ingress, error) {

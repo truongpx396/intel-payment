@@ -193,6 +193,8 @@ func (g *Ingress) Handle(ctx context.Context, provider, account string, body []b
 		return result(http.StatusBadRequest, "invalid_signature")
 	case errors.Is(err, domain.ErrVerificationUnavailable):
 		return g.park(ctx, p.Name(), label, acct.ID, body, header)
+	case errors.Is(err, domain.ErrVerificationThrottled):
+		return g.refuse(ctx, label, acct.ID, "throttled", "verification_throttled")
 	case err != nil:
 		// Verification could not run for a reason that is ours (a secret that does not resolve, an adapter that
 		// returned nonsense). Not a 2xx — the provider must retry — and not an invalid signature.
@@ -218,13 +220,25 @@ func (g *Ingress) Handle(ctx context.Context, provider, account string, body []b
 // to verify again. It is named by the hash of its bytes, because nothing in it may be parsed yet.
 func (g *Ingress) park(ctx context.Context, provider domain.Provider, label, account string, body []byte, header http.Header) ports.IngressResult {
 	sum := sha256.Sum256(body)
-	if err := g.d.Inbox.Park(ctx, provider, account, "parked:"+hex.EncodeToString(sum[:]), body, header); err != nil {
+	err := g.d.Inbox.Park(ctx, provider, account, "parked:"+hex.EncodeToString(sum[:]), body, header)
+	switch {
+	case errors.Is(err, domain.ErrParkedFull):
+		return g.refuse(ctx, label, account, "parked_full", "parked_full")
+	case err != nil:
 		g.d.Log.Error("webhook: parking an unverifiable delivery failed", "provider", label, "account", account, "error", err.Error())
 		return result(http.StatusServiceUnavailable, "persist_failed")
 	}
 	g.count(ports.MetricWebhookReceived, label, "parked")
 	g.d.Log.Warn("webhook parked: verification is unavailable", "provider", label, "account", account)
 	return result(http.StatusAccepted, "")
+}
+
+// refuse answers a delivery this deployment will not take now: 503, so the provider sends it again. A flood is what
+// brings it about, so it is counted and not logged above debug.
+func (g *Ingress) refuse(ctx context.Context, label, account, reason, code string) ports.IngressResult {
+	g.d.Metrics.Count(ports.MetricWebhookRefused, 1, mports.Labels{"provider": label, "reason": reason})
+	g.d.Log.DebugContext(ctx, "webhook refused; the provider retries it", "provider", label, "account", account, "reason", reason)
+	return result(http.StatusServiceUnavailable, code)
 }
 
 // hint publishes <prefix>.webhook.received. It is a latency optimisation only: the inbox sweep is the guarantee.
@@ -273,7 +287,7 @@ func (g *Ingress) retryOne(ctx context.Context, d ports.ParkedDelivery) error {
 	case errors.Is(err, domain.ErrInvalidSignature):
 		g.verifyFailed(label, acct.ID, err)
 		return g.d.Inbox.Reject(ctx, d.ID, "invalid_signature")
-	case errors.Is(err, domain.ErrVerificationUnavailable):
+	case errors.Is(err, domain.ErrVerificationUnavailable), errors.Is(err, domain.ErrVerificationThrottled):
 		return later()
 	case err != nil:
 		return err

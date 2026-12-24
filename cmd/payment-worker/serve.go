@@ -119,7 +119,7 @@ func runWorker(ctx context.Context, s settings, log *slog.Logger, getenv func(st
 		return err
 	}
 	pay, err := payments.NewWorker(payments.Common{
-		Books: payments.OpenBooks(st.Pool, system.Clock{}), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
+		Books: payments.OpenBooks(st.Pool, system.Clock{}, s.Payments), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
 		Settings: s.Payments, SubjectPrefix: cfg.SubjectPrefix,
 	}, payments.Money{Meter: engine, Lots: st.Books, Balances: engine})
 	if err != nil {

@@ -155,7 +155,7 @@ func TestThePaymentSettingsOfTheWorkerAreReadAndChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := envcfg.Payments{WebhookTolerance: 5 * time.Minute, DunningGrace: 7 * 24 * time.Hour, WebhookTick: 5 * time.Second, EventRetention: 90 * 24 * time.Hour,
-		Underpayment: billing.UnderpaymentHoldZero}
+		Underpayment: billing.UnderpaymentHoldZero, PayPalVerifyPerSecond: 10, MaxParked: 1000}
 	if s.Payments != want {
 		t.Errorf("payment defaults %+v, want %+v", s.Payments, want)
 	}
@@ -164,7 +164,7 @@ func TestThePaymentSettingsOfTheWorkerAreReadAndChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := (envcfg.Payments{WebhookTolerance: 2 * time.Minute, DunningGrace: 3 * 24 * time.Hour, WebhookTick: time.Second, EventRetention: 30 * 24 * time.Hour,
-		Underpayment: billing.UnderpaymentHoldZero}); s.Payments != want {
+		Underpayment: billing.UnderpaymentHoldZero, PayPalVerifyPerSecond: 10, MaxParked: 1000}); s.Payments != want {
 		t.Errorf("payment settings %+v, want %+v", s.Payments, want)
 	}
 	for name, bad := range map[string]string{

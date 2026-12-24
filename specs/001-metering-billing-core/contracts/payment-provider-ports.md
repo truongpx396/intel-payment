@@ -387,6 +387,8 @@ type Inbox interface {
 	// Park stores a delivery whose verification is UNAVAILABLE (not failed), raw body included,
 	// until verification can be retried. The body is not parsed, so eventID is a stable name for
 	// the delivery ("parked:" + the body's SHA-256): a redelivery of the same bytes is one row.
+	// An account holds a bounded number of parked deliveries: past it a new one is ErrParkedFull, and one already
+	// held still succeeds.
 	Park(ctx context.Context, provider domain.Provider, account, eventID string, raw []byte, headers http.Header) error
 
 	// Lease claims up to n events due for processing (received, failed past backoff, or a
@@ -555,6 +557,8 @@ provider → POST /webhooks/{provider}/{account}
         invalid → 400 invalid_signature, billing_webhook_verify_failed_total{provider}, SECURITY
                   event, STOP. Never 2xx, never partial processing.
         unavailable (PayPal's API down) → Inbox.Park(raw) → 202. Retried by payment-worker's webhook loop.
+                  The account already holds its bound of parked deliveries → 503 parked_full.
+        throttled (the account's budget of verify calls is spent) → 503 verification_throttled, nothing stored.
   4. Inbox.Persist(normalized event) — an existing (account, event id) is a no-op.
   5. 200. Publish billing.webhook.received as a latency hint.
 ```
@@ -571,6 +575,15 @@ tolerance does not turn a genuine delivery — which the provider was told `202`
 provider or account differs from the route's is an adapter defect, answered `500`, never filed. Metrics
 are counted only after the route has resolved to a registered provider and a live account, so no
 label is ever keyed on what an unauthenticated caller typed.
+
+**A flood is bounded.** The route takes anyone's post, and an adapter that verifies by calling its provider (PayPal) would
+spend a call on every forgery and, once the provider rate-limited it, store every one. So that adapter refuses first what
+the provider cannot have sent (an algorithm other than `SHA256withRSA`, a certificate URL that is not `https` on
+`paypal.com` or under it), then rations its calls by account (`PAYMENT_PAYPAL_VERIFY_PER_SECOND`, five seconds' worth at
+once, per process), and the inbox holds at most `PAYMENT_WEBHOOK_MAX_PARKED` parked deliveries for an account. Both
+refusals are `503`, so a genuine delivery is sent again rather than lost, and both are counted on
+`billing_webhook_refused_total`. A parked delivery is named by its bytes alone: a name taken from an unverified header
+(PayPal's transmission id) would let a forgery that arrived first swallow the genuine delivery behind a `202`.
 
 Nothing in stage 1 touches money, so it can run on a single transaction's latency and answer every
 duplicate `200` without a retry storm. **The only way a verified delivery is lost is a failure

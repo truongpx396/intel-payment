@@ -255,7 +255,7 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	// The door a payment provider knocks on. Payments are always served: an account that does not exist or is inactive is
 	// answered 404 unknown_account, so a deployment with no provider account is a deployment with no payments.
 	common := payments.Common{
-		Books: payments.OpenBooks(st.Pool, system.Clock{}), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
+		Books: payments.OpenBooks(st.Pool, system.Clock{}, s.Payments), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
 		Settings: s.Payments, SubjectPrefix: cfg.SubjectPrefix,
 	}
 	ingress, err := payments.NewIngress(common)

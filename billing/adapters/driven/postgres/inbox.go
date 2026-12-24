@@ -23,10 +23,16 @@ import (
 // to come back, short enough that a payment nobody can fulfil is not left unnoticed.
 const DefaultMaxAttempts = 12
 
+// DefaultMaxParked is how many unverified deliveries one account holds at most.
+const DefaultMaxParked = 1000
+
 // InboxOptions tune the inbox.
 type InboxOptions struct {
 	// MaxAttempts is the attempt after which a failed event is dead (default DefaultMaxAttempts).
 	MaxAttempts int
+	// MaxParked is how many unverified deliveries one account holds at most (default DefaultMaxParked). Concurrent
+	// deliveries may pass it by as many as arrive together.
+	MaxParked int
 }
 
 // Inbox is the durable webhook queue (payment_events, D34): a verified delivery is persisted here and acknowledged in
@@ -34,9 +40,10 @@ type InboxOptions struct {
 // constraint on (provider_account, provider_event_id) is the replay guard; a clock is injected so every lease and
 // backoff is a function of the instant the caller says it is.
 type Inbox struct {
-	pool  *pgxpool.Pool
-	clock mports.Clock
-	max   int
+	pool      *pgxpool.Pool
+	clock     mports.Clock
+	max       int
+	maxParked int
 }
 
 var _ ports.Inbox = (*Inbox)(nil)
@@ -46,7 +53,10 @@ func NewInbox(pool *pgxpool.Pool, clock mports.Clock, o InboxOptions) *Inbox {
 	if o.MaxAttempts <= 0 {
 		o.MaxAttempts = DefaultMaxAttempts
 	}
-	return &Inbox{pool: pool, clock: clock, max: o.MaxAttempts}
+	if o.MaxParked <= 0 {
+		o.MaxParked = DefaultMaxParked
+	}
+	return &Inbox{pool: pool, clock: clock, max: o.MaxAttempts, maxParked: o.MaxParked}
 }
 
 // leaseLock serializes lease decisions across every processor: a lease is a short transaction, and what it decides
@@ -141,12 +151,26 @@ func (in *Inbox) Park(ctx context.Context, provider domain.Provider, account, ev
 	}
 	sum := sha256.Sum256(raw)
 	now := utc(in.clock.Now())
-	if _, err := in.pool.Exec(ctx, `INSERT INTO payment_events (provider_account, provider, provider_event_id, event_type, payload_hash, parked_body, parked_headers,
+	tag, err := in.pool.Exec(ctx, `INSERT INTO payment_events (provider_account, provider, provider_event_id, event_type, payload_hash, parked_body, parked_headers,
 			status, next_attempt_at, received_at)
-		VALUES ($1,$2,$3,'parked',$4,$5,$6,'unverifiable',$7,$7)
+		SELECT $1::text, $2::text, $3::text, 'parked', $4::text, $5::bytea, $6::jsonb, 'unverifiable', $7::timestamptz, $7::timestamptz
+		WHERE (SELECT count(*) FROM payment_events WHERE provider_account = $1::text AND status = 'unverifiable') < $8
 		ON CONFLICT (provider_account, provider_event_id) DO NOTHING`,
-		account, string(provider), eventID, hex.EncodeToString(sum[:]), raw, hdr, now); err != nil {
+		account, string(provider), eventID, hex.EncodeToString(sum[:]), raw, hdr, now, in.maxParked)
+	if err != nil {
 		return fmt.Errorf("postgres: park delivery %s: %w", eventID, mapErr(err))
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	// Nothing was written: the delivery is held already, or there is no room for it.
+	var held bool
+	if err := in.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_events WHERE provider_account = $1 AND provider_event_id = $2)`,
+		account, eventID).Scan(&held); err != nil {
+		return fmt.Errorf("postgres: park delivery %s: %w", eventID, mapErr(err))
+	}
+	if !held {
+		return fmt.Errorf("%w: account %s holds %d", domain.ErrParkedFull, account, in.maxParked)
 	}
 	return nil
 }

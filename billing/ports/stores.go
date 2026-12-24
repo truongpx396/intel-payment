@@ -56,7 +56,8 @@ type Inbox interface {
 	Persist(ctx context.Context, e domain.Event) (inserted bool, err error)
 	// Park stores a delivery whose verification is UNAVAILABLE (not failed), raw body included, until
 	// verification can be retried. eventID is a stable name for the delivery (the body is not parsed), so a
-	// provider's redelivery of the same bytes is one row.
+	// provider's redelivery of the same bytes is one row. An account holds a bounded number of them: past it a new one is
+	// domain.ErrParkedFull, and one already held still succeeds.
 	Park(ctx context.Context, provider domain.Provider, account, eventID string, raw []byte, headers http.Header) error
 
 	// Lease claims up to n events due for processing (received, failed past backoff, or a processing lease that
