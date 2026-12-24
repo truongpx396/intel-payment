@@ -32,7 +32,7 @@ type Customers interface {
 type LeasedEvent struct {
 	ID       string // the inbox row's id: what MarkProcessed / MarkFailed take
 	Event    domain.Event
-	Attempts int // including this one
+	Attempts int // including this one; it names this lease, and MarkFailed takes it back
 }
 
 // ParkedDelivery is a delivery whose verification was unavailable, kept with its raw body until it can be
@@ -64,10 +64,15 @@ type Inbox interface {
 	// is not leased while an earlier one of the same customer is still being worked, so a customer's events are
 	// handled in the provider's order.
 	Lease(ctx context.Context, n int, ttl time.Duration) ([]LeasedEvent, error)
-	MarkProcessed(ctx context.Context, id string, outcome string) error // outcome: processed | ignored
+	// MarkProcessed records that the event has been fulfilled: outcome is processed or ignored. Success is a fact
+	// whoever reports it, so it is accepted from a processor whose lease has lapsed too, and it is idempotent: an event
+	// already finished keeps the outcome it has. domain.ErrNotFound for an event the inbox does not hold.
+	MarkProcessed(ctx context.Context, id string, outcome string) error
 	// MarkFailed records a failed attempt and schedules the next; past the attempt cap the event is dead and
-	// pages. It reports whether the event is now dead.
-	MarkFailed(ctx context.Context, id string, cause error, retryAt time.Time) (dead bool, err error)
+	// pages. It reports whether the event is now dead. attempt is LeasedEvent.Attempts and fences the call: if the event
+	// has been leased again or finished since, nothing is written and it is domain.ErrLeaseLost, because a failure
+	// reported late would overwrite what the event has become.
+	MarkFailed(ctx context.Context, id string, attempt int, cause error, retryAt time.Time) (dead bool, err error)
 
 	// LeaseParked claims up to n parked deliveries due for another verification attempt.
 	LeaseParked(ctx context.Context, n int, ttl time.Duration) ([]ParkedDelivery, error)

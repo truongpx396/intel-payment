@@ -394,10 +394,14 @@ type Inbox interface {
 	// two processors never hold the same event, and an event is not leased while an earlier one of
 	// the same customer is still being worked — a customer's events are handled in the provider's order.
 	Lease(ctx context.Context, n int, ttl time.Duration) ([]LeasedEvent, error)
-	MarkProcessed(ctx context.Context, id string, outcome string) error // processed | ignored
+	// MarkProcessed: processed | ignored. Accepted from a processor whose lease has lapsed too (success
+	// is a fact whoever reports it), and idempotent: a finished event keeps the outcome it has.
+	MarkProcessed(ctx context.Context, id string, outcome string) error
 	// MarkFailed records a failed attempt and schedules the next; past the attempt cap the event
-	// is dead, and the caller pages. It reports whether the event is now dead.
-	MarkFailed(ctx context.Context, id string, cause error, retryAt time.Time) (dead bool, err error)
+	// is dead, and the caller pages. It reports whether the event is now dead. attempt is
+	// LeasedEvent.Attempts and fences the call: if the event has been leased again or finished since,
+	// nothing is written and it is ErrLeaseLost.
+	MarkFailed(ctx context.Context, id string, attempt int, cause error, retryAt time.Time) (dead bool, err error)
 
 	// The parked half. A parked delivery is retried by payment-worker's webhook loop: Promote when it now
 	// verifies (the body is deleted that moment), RetryParked while verification is still
@@ -637,6 +641,14 @@ in a realm other than the customer's fails loudly: money was taken for something
 not sell. An event that names a payment and not a customer (a dispute) takes its scope from that payment's
 own record. `Lease` hands a customer's events out one at a time, oldest provider timestamp first, so two
 processors never work one customer's money at once.
+
+**Leases are fenced.** A processor can outlive its lease (a pause, a slow provider call), and another
+then takes the event over. The attempt number names a lease, so a failure reported by the earlier holder
+is refused (`ErrLeaseLost`): it cannot turn a finished event back into a failed or dead one, release the
+newer holder's claim or page. It is counted (`billing_webhook_lease_lost_total`) and not retried. A
+success is recorded whoever reports it. The lease does not stop the earlier holder's work, so for the
+time both run, "one customer's events one at a time" is a matter of the TTL being long enough; a rising
+counter says it is not.
 
 **Every step is idempotent**, which is what makes the lease-and-retry model safe: `Meter.Grant` is
 keyed on a provider id (unique per realm and op — one payment can mint once, for one scope),

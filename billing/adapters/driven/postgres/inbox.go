@@ -253,26 +253,51 @@ func (in *Inbox) finish(ctx context.Context, sql string, args ...any) error {
 	return nil
 }
 
-// MarkProcessed implements ports.Inbox.
+// MarkProcessed implements ports.Inbox. It is not fenced: success is a fact whoever reports it, and an event finished
+// already keeps the outcome it has.
 func (in *Inbox) MarkProcessed(ctx context.Context, id, outcome string) error {
 	if outcome != "processed" && outcome != "ignored" {
 		return fmt.Errorf("%w: outcome %q is neither processed nor ignored", errInvalid, outcome)
 	}
-	return in.finish(ctx, `UPDATE payment_events SET status = $2, processed_at = $3, lease_until = NULL WHERE id = $1::uuid`, id, outcome, utc(in.clock.Now()))
+	tag, err := in.pool.Exec(ctx, `UPDATE payment_events SET status = $2, processed_at = $3, lease_until = NULL
+		WHERE id = $1::uuid AND status NOT IN ('processed','ignored')`, id, outcome, utc(in.clock.Now()))
+	if err != nil {
+		return fmt.Errorf("postgres: mark event processed: %w", mapErr(err))
+	}
+	if tag.RowsAffected() == 0 {
+		return in.mustExist(ctx, id)
+	}
+	return nil
 }
 
-// MarkFailed implements ports.Inbox.
-func (in *Inbox) MarkFailed(ctx context.Context, id string, cause error, retryAt time.Time) (bool, error) {
+// mustExist is nil when the inbox holds the row and errNotFound when it does not: what a write that matched no row means
+// once its other conditions are known.
+func (in *Inbox) mustExist(ctx context.Context, id string) error {
+	var held bool
+	if err := in.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_events WHERE id = $1::uuid)`, id).Scan(&held); err != nil {
+		return fmt.Errorf("postgres: inbox row %s: %w", id, mapErr(err))
+	}
+	if !held {
+		return fmt.Errorf("%w: inbox row %s", errNotFound, id)
+	}
+	return nil
+}
+
+// MarkFailed implements ports.Inbox. The attempt number is the fencing token: a lease taken since this one raised it.
+func (in *Inbox) MarkFailed(ctx context.Context, id string, attempt int, cause error, retryAt time.Time) (bool, error) {
 	msg := cause.Error()
 	if len(msg) > 2000 {
 		msg = msg[:2000]
 	}
 	var dead bool
 	err := in.pool.QueryRow(ctx, `UPDATE payment_events SET status = CASE WHEN attempts >= $4 THEN 'dead' ELSE 'failed' END, next_attempt_at = $2, error = $3, lease_until = NULL
-		WHERE id = $1::uuid RETURNING status = 'dead'`, id, utc(retryAt), msg, in.max).Scan(&dead)
+		WHERE id = $1::uuid AND status = 'processing' AND attempts = $5 RETURNING status = 'dead'`, id, utc(retryAt), msg, in.max, attempt).Scan(&dead)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return false, fmt.Errorf("%w: inbox row %s", errNotFound, id)
+		if err := in.mustExist(ctx, id); err != nil {
+			return false, err
+		}
+		return false, fmt.Errorf("%w: inbox row %s, attempt %d", domain.ErrLeaseLost, id, attempt)
 	case err != nil:
 		return false, fmt.Errorf("postgres: mark event failed: %w", mapErr(err))
 	}
