@@ -487,6 +487,10 @@ ceilings is serving unbounded), and a limit sized by an entitlement that cannot 
 `AdmitFail` only for that limit (`ErrQuotaUnavailable` under `fail_closed`; `domain.ErrQuotaNotGranted`
 means nothing grants it, and the limit keeps its row's own `max`).
 
+A hot call gives up at its own budget (`AdmitTimeout` for reads, `RecordTimeout` for mutations). The
+deadline binds the socket, so a store that stops answering without hanging up costs that budget and no
+more, and then `AdmitFail` decides as above.
+
 ### Retries across a price change
 
 The fingerprint of a usage charge includes its amount. A retry of one event after a new rate card
