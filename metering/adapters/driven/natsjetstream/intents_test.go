@@ -221,6 +221,48 @@ func TestTheRelayedOutboxCanBeTrimmedOnceForwarded(t *testing.T) {
 	}
 }
 
+// Trim runs on a tick for as long as the service does. Once everything acknowledged has gone there is nothing below
+// the floor, and finding nothing is not a failure.
+func TestTrimmingAShardWithNothingLeftIsNotAnError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rdb := rds.Client()
+	t.Cleanup(func() { _ = rdb.Close() })
+	shard := domain.Shard(55000 + seq.Add(1))
+	io := natsjetstream.IntentsOptions{Clock: system.Clock{}, Prefix: fmt.Sprintf("trz%d", seq.Add(1)), FetchWait: 100 * time.Millisecond}
+	r := newRelayed(t, relaySource(t, rdb), io, shard, rdb)
+	emitN(t, r, domain.Scope{Realm: "t1", Kind: "workspace", ID: "w"}, 1, 4)
+	r.pump()
+	books, err := natsjetstream.NewIntents(ctx, connect(t), io)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := books.Read(ctx, shard, 10, time.Minute)
+	if err != nil || len(ds) != 4 {
+		t.Fatalf("read %d of 4: %v", len(ds), err)
+	}
+	ids := make([]string, len(ds))
+	for i, d := range ds {
+		ids[i] = d.ID
+	}
+	if err := books.Ack(ctx, shard, ids...); err != nil {
+		t.Fatal(err)
+	}
+	var removed int64
+	for deadline := time.Now().Add(10 * time.Second); removed < 4; time.Sleep(20 * time.Millisecond) {
+		n, err := books.Trim(ctx, shard, ports.RetentionPolicy{})
+		if err != nil {
+			t.Fatalf("trim: %v", err)
+		}
+		if removed += n; time.Now().After(deadline) {
+			t.Fatalf("removed %d of 4 acknowledged intents", removed)
+		}
+	}
+	if n, err := books.Trim(ctx, shard, ports.RetentionPolicy{}); err != nil || n != 0 {
+		t.Fatalf("a shard with nothing left: removed %d, %v", n, err)
+	}
+}
+
 // A recovery drains a shard to zero before it bumps the generation. An intent written to the Redis
 // outbox and not yet relayed is invisible to JetStream, so with a relay attached the outbox's backlog
 // counts as undelivered, and a Read that takes over the shard forwards it first.
