@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -299,24 +300,33 @@ func (rt *router) add(r Route, h http.Handler) {
 	rt.entries = append(rt.entries, entry{method: r.Method, segs: segs, literals: lit, h: h})
 }
 
-func (e entry) match(segs []string) (map[string]string, bool) {
+func isValue(seg string) bool { return strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") }
+
+// matches reports whether a path of these segments is this entry's. It allocates nothing: it runs for every route on
+// every request.
+func (e *entry) matches(segs []string) bool {
 	if len(segs) != len(e.segs) {
-		return nil, false
+		return false
 	}
-	vals := map[string]string{}
 	for i, s := range e.segs {
-		if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		if isValue(s) {
 			if segs[i] == "" {
-				return nil, false
+				return false
 			}
-			vals[s[1:len(s)-1]] = segs[i]
-			continue
-		}
-		if s != segs[i] {
-			return nil, false
+		} else if s != segs[i] {
+			return false
 		}
 	}
-	return vals, true
+	return true
+}
+
+// bind sets the request's path values from segments the entry matches.
+func (e *entry) bind(r *http.Request, segs []string) {
+	for i, s := range e.segs {
+		if isValue(s) {
+			r.SetPathValue(s[1:len(s)-1], segs[i])
+		}
+	}
 }
 
 func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -331,36 +341,30 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		segs[i] = u
 	}
 	var best *entry
-	var bestVals map[string]string
-	allow := map[string]bool{}
 	for i := range rt.entries {
 		e := &rt.entries[i]
-		vals, ok := e.match(segs)
-		if !ok {
-			continue
-		}
-		allow[e.method] = true
-		if e.method == r.Method && (best == nil || e.literals > best.literals) {
-			best, bestVals = e, vals
+		if e.method == r.Method && (best == nil || e.literals > best.literals) && e.matches(segs) {
+			best = e
 		}
 	}
-	switch {
-	case best != nil:
-		for k, v := range bestVals {
-			r.SetPathValue(k, v)
-		}
+	if best != nil {
+		best.bind(r, segs)
 		best.h.ServeHTTP(w, r)
-	case len(allow) > 0:
-		list := make([]string, 0, len(allow))
-		for m := range allow {
-			list = append(list, m)
-		}
-		sort.Strings(list)
-		w.Header().Set("Allow", strings.Join(list, ", "))
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "this path does not answer "+r.Method)
-	default:
-		writeError(w, http.StatusNotFound, "not_found", "no such route")
+		return
 	}
+	var allow []string
+	for i := range rt.entries {
+		if e := &rt.entries[i]; e.matches(segs) && !slices.Contains(allow, e.method) {
+			allow = append(allow, e.method)
+		}
+	}
+	if len(allow) == 0 {
+		writeError(w, http.StatusNotFound, "not_found", "no such route")
+		return
+	}
+	sort.Strings(allow)
+	w.Header().Set("Allow", strings.Join(allow, ", "))
+	writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "this path does not answer "+r.Method)
 }
 
 // guard caps request bodies, gives every request its deadline, and turns a panic into one 500: a Tier-0 service that dies on
