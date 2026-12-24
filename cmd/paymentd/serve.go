@@ -320,14 +320,15 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	if err != nil {
 		return nil, err
 	}
+	serverLog := slog.NewLogLogger(log.Handler(), slog.LevelWarn) // the server's own complaints are lines like any other
 	svc.http = &http.Server{
 		Handler: handler, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute,
+		WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute, ErrorLog: serverLog,
 	}
 	if s.MetricsAddr != "" {
 		mux := http.NewServeMux()
 		mux.Handle("GET /metrics", metricsHandler)
-		svc.metrics = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute}
+		svc.metrics = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute, ErrorLog: serverLog}
 	}
 	svc.grpc = grpc.NewServer(grpcOptions(s.Authenticator, log, tlsCfg)...)
 	rpc.Register(svc.grpc)

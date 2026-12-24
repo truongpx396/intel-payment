@@ -2,6 +2,7 @@ package resthandler
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -69,7 +70,7 @@ func TestAnAbortedHandlerIsLeftToTheServer(t *testing.T) {
 	t.Parallel()
 	h, log := guarded(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
 	w, out := serve(h)
-	if out != http.ErrAbortHandler {
+	if err, _ := out.(error); !errors.Is(err, http.ErrAbortHandler) {
 		t.Fatalf("panicked %v out to the server, want http.ErrAbortHandler", out)
 	}
 	if w.Body.Len() != 0 || log.Len() != 0 {
@@ -90,7 +91,7 @@ func TestAPanicAfterTheResponseBeganAbortsItRatherThanAppendingAnError(t *testin
 	if w.Code != http.StatusAccepted || w.Body.String() != `{"half":` {
 		t.Fatalf("answered %d %q, want only what the handler wrote", w.Code, w.Body)
 	}
-	if out != http.ErrAbortHandler {
+	if err, _ := out.(error); !errors.Is(err, http.ErrAbortHandler) {
 		t.Fatalf("panicked %v out to the server, want the response aborted", out)
 	}
 	if !strings.Contains(log.String(), "lost the other half") {

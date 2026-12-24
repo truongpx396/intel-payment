@@ -367,15 +367,44 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "this path does not answer "+r.Method)
 }
 
+// begun notes whether a response has started: after that no 500 can be sent.
+type begun struct {
+	http.ResponseWriter
+	yes bool
+}
+
+func (b *begun) WriteHeader(code int) {
+	b.yes = b.yes || code >= http.StatusOK // 1xx is not the response
+	b.ResponseWriter.WriteHeader(code)
+}
+
+func (b *begun) Write(p []byte) (int, error) {
+	b.yes = true
+	return b.ResponseWriter.Write(p)
+}
+
+// Unwrap lets http.ResponseController reach the server's writer.
+func (b *begun) Unwrap() http.ResponseWriter { return b.ResponseWriter }
+
 // guard caps request bodies, gives every request its deadline, and turns a panic into one 500: a Tier-0 service that dies on
-// one bad request has turned that request into an outage.
+// one bad request has turned that request into an outage. A response that had already started is aborted instead, so that
+// the caller sees it was cut short, and http.ErrAbortHandler is the server's to act on.
 func (rt *router) guard(maxBody int64, timeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out := &begun{ResponseWriter: w}
 		defer func() {
-			if p := recover(); p != nil {
-				rt.log.Error("request panicked", "route", r.Method+" "+r.URL.Path, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
-				writeError(w, http.StatusInternalServerError, "internal", "internal error")
+			p := recover()
+			if p == nil {
+				return
 			}
+			if p == http.ErrAbortHandler { //nolint:errorlint // the server compares the value itself
+				panic(p)
+			}
+			rt.log.Error("request panicked", "route", r.Method+" "+r.URL.Path, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			if out.yes {
+				panic(http.ErrAbortHandler)
+			}
+			writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		}()
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		if timeout > 0 {
@@ -383,6 +412,6 @@ func (rt *router) guard(maxBody int64, timeout time.Duration) http.Handler {
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		rt.ServeHTTP(w, r)
+		rt.ServeHTTP(out, r)
 	})
 }
