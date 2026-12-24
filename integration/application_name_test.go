@@ -46,7 +46,9 @@ func TestEveryBinaryNamesItsDatabaseConnections(t *testing.T) {
 
 	redisURL := "redis://" + dedicatedRedis(t) + "/0"
 	// One shard count for all of them: the books record the first one they are told.
-	env := func(dsn string) map[string]string { return workerEnv(realm, dsn, "PAYMENT_BALANCE_REDIS_URL", redisURL) }
+	env := func(dsn string) map[string]string {
+		return workerEnv(realm, dsn, "PAYMENT_BALANCE_REDIS_URL", redisURL)
+	}
 	startPaymentd(t, env(dsn))
 	named("paymentd")
 	startWorker(t, env(dsn))
