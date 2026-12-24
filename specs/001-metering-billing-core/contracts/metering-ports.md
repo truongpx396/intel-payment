@@ -1554,7 +1554,7 @@ Invariant 15 requires that every terminal state be observable, which means the m
 | `metering_drift_findings_total` | counter (`realm`, `outcome`) | `drift` or `regression` at **equal** sequence numbers — a defect by construction (invariant 9) |
 | `metering_drift_abs_credits` | gauge (`shard`) | Σ \|drift\| of the last run, never netted |
 | `metering_reconcile_deferred_total` | counter (`shard`) | scopes with intents in flight at reconcile time: lag, not drift — see the outbox age |
-| `metering_outbox_depth` | gauge (`shard`) | a rising depth means the writer is behind; every undrained intent is inside the RPO window |
+| `metering_outbox_depth` | gauge (`shard`) | measured every 15 s. A rising depth means the writer is behind; every undrained intent is inside the RPO window |
 | `metering_outbox_age_seconds` | gauge (`shard`) | depth alone hides a single stuck entry. Age catches a poisoned head-of-line |
 | `metering_writer_seq_gap_seconds` | gauge (`shard`) | a sequence gap older than `GapTimeout`: an intent is missing from the stream |
 | `metering_hot_regression_total` | counter (`shard`) | the hot tier lost history (restart, failover) — the shard froze and rebuilt from the books |

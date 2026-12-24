@@ -96,7 +96,8 @@ The worker reads every engine variable above, and these. It does not read the tr
 
 | Variable | Default | Notes |
 |---|---|---|
-| `PAYMENT_DRAIN_INTERVAL` | `250ms` | How long a shard with nothing to book waits before it looks again. A shard with work does not wait. Must be positive. Idle load is roughly `PAYMENT_SHARDS` shards × a few round trips per interval |
+| `PAYMENT_DRAIN_INTERVAL` | `250ms` | How long a shard with nothing to book waits before it first looks again. A shard with work does not wait. Must be positive |
+| `PAYMENT_DRAIN_IDLE_MAX_INTERVAL` | `2s` (or `PAYMENT_DRAIN_INTERVAL` if that is longer) | The wait doubles with each empty look, up to this, and starts over at work: the longest an entry written to an idle shard waits to be booked. Not below `PAYMENT_DRAIN_INTERVAL`. Idle load is roughly `PAYMENT_SHARDS` × a few Redis round trips per wait; a shard's record is re-read from Postgres every 5 s and its outbox measured every 15 s; the node's replication id is compared on every look |
 | `PAYMENT_OWNERSHIP_RETRY` | `2s` | How often shards it does not own are tried, and the locks it holds are checked. A stopped or dead worker's shards are taken over within about this long. Must be positive |
 | `PAYMENT_JOURNAL_REPLAY_INTERVAL` | `5s` | How often usage journalled during a hot-tier outage is replayed. Must be positive |
 | `PAYMENT_SHUTDOWN_TIMEOUT` | `30s` | How long a stop waits for the batch in hand. Must be positive |

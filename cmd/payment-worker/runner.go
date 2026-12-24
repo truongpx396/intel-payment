@@ -93,6 +93,7 @@ func (r *runner) shardLoop(ctx context.Context, sh domain.Shard, lease ports.Lea
 	}
 	nextIncremental, nextFull := spread(r.s.Engine.ReconcileInterval), spread(r.s.Engine.ReconcileFullSweepInterval)
 	var lastErr time.Time
+	wait := r.s.DrainInterval
 	for ctx.Err() == nil {
 		n, err := r.drain(ctx, sh)
 		if err != nil && time.Since(lastErr) > 10*time.Second {
@@ -112,13 +113,25 @@ func (r *runner) shardLoop(ctx context.Context, sh domain.Shard, lease ports.Lea
 			r.sweep(ctx, sh, "full reconcile", func(c context.Context) error { _, err := r.writer.Reconcile(c, sh, domain.ReconcileFull); return err })
 			r.sweep(ctx, sh, "audit", func(c context.Context) error { _, err := r.writer.Audit(c, sh); return err })
 		}
-		if n == 0 || err != nil {
-			select {
-			case <-ctx.Done():
-			case <-time.After(r.s.DrainInterval):
-			}
+		if n > 0 && err == nil {
+			wait = r.s.DrainInterval
+			continue
 		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+		wait = idleWait(wait, r.s.DrainInterval, r.s.DrainIdleMax, n)
 	}
+}
+
+// idleWait is how long to wait after the next empty look: twice as long, up to longest, and back to shortest once
+// something was booked.
+func idleWait(last, shortest, longest time.Duration, booked int) time.Duration {
+	if booked > 0 {
+		return shortest
+	}
+	return min(last*2, longest)
 }
 
 // drain books one batch. It does not take the loop's context: a stop must not tear a batch in half.
