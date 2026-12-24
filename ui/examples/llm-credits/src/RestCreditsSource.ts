@@ -137,6 +137,37 @@ export function toOffers(wire: unknown, currency: string, currentPlan: string | 
   });
 }
 
+/** GET /v1/subscription: the live subscription, else the newest the scope ever had, else null. */
+export interface Subscription {
+  readonly planCode: string;
+  readonly status: string;
+  /** Absent when the server has no period for it (it sends the zero time). */
+  readonly periodEnd?: string;
+  readonly cancelAtPeriodEnd: boolean;
+  readonly graceUntil?: string;
+}
+
+export function toSubscription(wire: unknown): Subscription | null {
+  if (wire === null) return null;
+  const o = rec(wire, "subscription");
+  const periodEnd = optStr(o.current_period_end, "subscription.current_period_end");
+  const graceUntil = optStr(o.grace_until, "subscription.grace_until");
+  return {
+    planCode: str(o.plan_code, "subscription.plan_code"),
+    status: str(o.status, "subscription.status"),
+    ...(periodEnd === undefined || periodEnd.startsWith("0001-") ? {} : { periodEnd }),
+    cancelAtPeriodEnd: o.cancel_at_period_end === true,
+    ...(graceUntil === undefined ? {} : { graceUntil }),
+  };
+}
+
+// The statuses the server counts as a scope's one live subscription (billing/domain Sub.Live).
+const LIVE: ReadonlySet<string> = new Set(["trialing", "active", "past_due", "paused"]);
+export const isLive = (s: Subscription | null): s is Subscription => s !== null && LIVE.has(s.status);
+
+// A subscription checkout makes a new subscription at the provider, so a scope that has one is not sold another: it is changed, not bought.
+const ALREADY_SUBSCRIBED = "You already have a subscription. Change or cancel it with Manage billing.";
+
 /** GET /v1/fulfilment. The server has no retry address; a host that has one passes it. */
 export function toFulfilment(wire: unknown, retryHref?: string): FulfilmentState {
   const o = rec(wire, "fulfilment");
@@ -259,11 +290,15 @@ export class RestCheckoutSource implements CheckoutSource {
 
   async catalog(scope: Scope): Promise<PlanCatalog> {
     const [plans, subscription] = await Promise.all([this.#http.get("/v1/plans", { currency: this.#o.currency, realm: scope.realm }), this.#http.get("/v1/subscription", scopeParams(scope))]);
-    // a scope that has never subscribed has none, and the server says null
-    const current = subscription === null ? null : str(rec(subscription, "subscription").plan_code, "subscription.plan_code");
-    const offers = toOffers(plans, this.#o.currency, current);
+    // a scope that has never subscribed has none, and the server says null; one that is over is not the current plan
+    const sub = toSubscription(subscription);
+    const live = isLive(sub);
+    const offers = toOffers(plans, this.#o.currency, live ? sub.planCode : null).map((o) =>
+      live && o.kind === "subscription" && o.current !== true && o.price !== null ? { ...o, blocked: { reason: ALREADY_SUBSCRIBED } } : o,
+    );
     this.#kinds.clear();
-    for (const o of offers) this.#kinds.set(o.code, o.kind);
+    // only what was offered for sale can be started
+    for (const o of offers) if (o.current !== true && o.blocked === undefined) this.#kinds.set(o.code, o.kind);
     const o = this.#o;
     return {
       offers,
@@ -277,7 +312,7 @@ export class RestCheckoutSource implements CheckoutSource {
   /** A checkout names a plan and never a price: the catalogue says what a plan costs, and the server rejects a body that tries. */
   async begin(scope: Scope, planCode: string): Promise<{ readonly redirectUrl: string }> {
     const kind = this.#kinds.get(planCode);
-    if (kind === undefined) throw new WireError("plan", `"${planCode}" is not in the catalogue this screen showed`);
+    if (kind === undefined) throw new WireError("plan", `"${planCode}" is not for sale in the catalogue this screen showed`);
     const out = rec(
       await this.#http.post(
         "/v1/checkout",
