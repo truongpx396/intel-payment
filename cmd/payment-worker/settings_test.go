@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func TestTheWorkersDefaultsAreTheDocumentedOnes(t *testing.T) {
 	if want := (metering.Config{BalanceRedisURL: redisWithSecret, LedgerDSN: dsnWithSecret}).WithDefaults(); s.Engine != want {
 		t.Errorf("the engine config is not the documented defaults:\n got %+v\nwant %+v", s.Engine, want)
 	}
-	if s.DrainInterval != 250*time.Millisecond || s.OwnershipRetry != 2*time.Second || s.TransferRedrive != 30*time.Second ||
+	if s.DrainInterval != 250*time.Millisecond || s.DrainIdleMax != 2*time.Second || s.OwnershipRetry != 2*time.Second || s.TransferRedrive != 30*time.Second ||
 		s.JournalReplayInterval != 5*time.Second || s.ShutdownTimeout != 30*time.Second || s.OpsAddr != ":9091" {
 		t.Errorf("worker defaults = %+v", s)
 	}
@@ -199,5 +200,27 @@ func TestAnUnusableIdleDrainIntervalStopsTheWorkerNamingIt(t *testing.T) {
 		if _, err := parseSettings(getenv(with("PAYMENT_DRAIN_IDLE_MAX_INTERVAL", v))); err == nil || !strings.Contains(err.Error(), "PAYMENT_DRAIN_IDLE_MAX_INTERVAL") {
 			t.Errorf("%q: %v, want a refusal naming the variable", v, err)
 		}
+	}
+}
+
+// The wait after an empty look doubles up to its longest, and work starts it over. A drain interval set above the
+// default longest wait raises the longest with it.
+func TestAnIdleShardWaitsLongerAndWorkStartsItOver(t *testing.T) {
+	t.Parallel()
+	const short, long = 250 * time.Millisecond, 2 * time.Second
+	wait, seen := short, []time.Duration{}
+	for range 5 {
+		wait = idleWait(wait, short, long, 0)
+		seen = append(seen, wait)
+	}
+	if want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second, 2 * time.Second}; !slices.Equal(seen, want) {
+		t.Fatalf("waits %v, want %v", seen, want)
+	}
+	if got := idleWait(long, short, long, 3); got != short {
+		t.Fatalf("after work the wait is %v, want %v", got, short)
+	}
+	s, err := parseSettings(getenv(with("PAYMENT_DRAIN_INTERVAL", "5s")))
+	if err != nil || s.DrainIdleMax != 5*time.Second {
+		t.Fatalf("a drain interval of 5s: longest wait %v, %v", s.DrainIdleMax, err)
 	}
 }
