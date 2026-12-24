@@ -59,7 +59,9 @@ body { margin: 0; background: var(--op-page); color: var(--cu-text); font: 14px/
 .op-table table { width: 100%; border-collapse: collapse; }
 .op-table th, .op-table td { text-align: start; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--cu-border); }
 .op-table thead th { color: var(--cu-muted); font-size: 0.75rem; font-weight: 600; }
-.op-table [data-align="end"] { font-family: var(--cu-font-mono); font-variant-numeric: tabular-nums; }
+.op-table [data-align="end"] { font-family: var(--cu-font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* a code or a secret's name is read whole: the table scrolls before it breaks one */
+.op-app .op-table code { white-space: nowrap; overflow-wrap: normal; }
 
 .op-result { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 4px 0 0; }
 .op-result dt { color: var(--cu-muted); font-size: 0.75rem; }

@@ -153,6 +153,7 @@ function Adjust({ scope, target, balance }: { readonly scope: Scope; readonly ta
   const [draft, setDraft] = useState<Draft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [submission, submit, reset] = useSubmission();
+  const sending = submission.state === "sending";
 
   const review = (e: FormEvent) => {
     e.preventDefault();
@@ -192,7 +193,9 @@ function Adjust({ scope, target, balance }: { readonly scope: Scope; readonly ta
         <Field label="Amount" value={amount} onChange={setAmount} inputMode="numeric" placeholder="500 or -500" />
         <Field label="Pool (optional)" value={pool} onChange={setPool} />
         <Field label="Reason for the adjustment" value={reason} onChange={setReason} placeholder="Ticket 4412: charged twice" />
-        <button type="submit">Review adjustment</button>
+        <button type="submit" disabled={sending}>
+          Review adjustment
+        </button>
       </form>
       {problem === null ? null : (
         <Note tone="blocked" alert>
@@ -212,11 +215,12 @@ function Adjust({ scope, target, balance }: { readonly scope: Scope; readonly ta
             Reason: {draft.reason}. Recorded as {actor}.
           </p>
           <div className="op-row">
-            <button type="button" data-variant="primary" disabled={submission.state === "sending"} onClick={() => void confirm()}>
-              {submission.state === "unanswered" ? "Send again" : submission.state === "sending" ? "Sending…" : "Confirm adjustment"}
+            <button type="button" data-variant="primary" disabled={sending || actor === ""} onClick={() => void confirm()}>
+              {submission.state === "unanswered" ? "Send again" : sending ? "Sending…" : "Confirm adjustment"}
             </button>
             <button
               type="button"
+              disabled={sending}
               onClick={() => {
                 setDraft(null);
                 reset();
