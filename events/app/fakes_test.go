@@ -126,9 +126,9 @@ func (s *store) Delivered(ctx context.Context, id string, status int, at time.Ti
 	return s.MemStore.Delivered(ctx, id, status, at)
 }
 
-func (s *store) Failed(ctx context.Context, id string, f events.Failure) error {
+func (s *store) Failed(ctx context.Context, id string, leasedUntil time.Time, f events.Failure) error {
 	s.note("failed")
-	return s.MemStore.Failed(ctx, id, f)
+	return s.MemStore.Failed(ctx, id, leasedUntil, f)
 }
 
 func (s *store) wrote(what string) int {

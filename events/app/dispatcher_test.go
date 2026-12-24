@@ -345,7 +345,7 @@ func TestAnOperatorCanReDriveADeadDeliveryAndItIsSentAgain(t *testing.T) {
 	r.endpoint(t, "one", "acme", "env:ONE", events.CreditsLow)
 	r.record(t, "acme", events.CreditsLow, "s1")
 	due, _ := r.store.Claim(context.Background(), r.clock.Now(), time.Minute, 1)
-	if err := r.store.Failed(context.Background(), due[0].DeliveryID, events.Failure{Dead: true, Err: "gave up"}); err != nil {
+	if err := r.store.Failed(context.Background(), due[0].DeliveryID, due[0].LeasedUntil, events.Failure{Dead: true, Err: "gave up"}); err != nil {
 		t.Fatal(err)
 	}
 	r.clock.Advance(time.Hour)

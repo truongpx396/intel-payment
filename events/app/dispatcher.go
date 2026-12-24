@@ -16,8 +16,10 @@ import (
 
 // Dispatcher defaults.
 const (
-	DefaultLease = 30 * time.Second // longer than a send (10 s) and the writes around it
-	DefaultBatch = 50
+	// DefaultLease is longer than a send (10 s) and the writes around it. It is enough because a delivery is
+	// claimed only when a worker is free to send it, so the lease starts as the send does.
+	DefaultLease = 30 * time.Second
+	DefaultBatch = 50 // the most one tick sends
 	sendWorkers  = 8
 )
 
@@ -88,19 +90,28 @@ func (s *Dispatcher) Tick(ctx context.Context) (TickResult, error) {
 		s.met.Count(events.MetricDeliveryFailed, e.N, ports.Labels{"realm": e.Realm, "endpoint": e.Endpoint})
 		s.met.Count(events.MetricDelivery, e.N, ports.Labels{"outcome": "dead"})
 	}
-	due, err := s.d.Store.Claim(ctx, now, s.d.Lease, s.d.Batch)
-	if err != nil {
-		return res, fmt.Errorf("claim the deliveries that are due: %w", err)
-	}
 	var (
 		mu   sync.Mutex
 		wg   sync.WaitGroup
 		errs []error
 		sem  = make(chan struct{}, sendWorkers)
 	)
-	for _, dv := range due {
-		wg.Add(1)
+	for range s.d.Batch {
+		// Claim one, and only once a worker is free: a delivery leased while it waits for one can see its
+		// lease lapse, and then another worker sends it too.
 		sem <- struct{}{}
+		due, err := s.d.Store.Claim(ctx, s.d.Clock.Now(), s.d.Lease, 1)
+		if err != nil || len(due) == 0 {
+			<-sem
+			if err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("claim the deliveries that are due: %w", err))
+				mu.Unlock()
+			}
+			break
+		}
+		dv := due[0]
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -138,7 +149,12 @@ func (s *Dispatcher) deliver(ctx context.Context, dv events.Due) (string, error)
 	}
 	v := events.AfterFailure(dv.CreatedAt, now, dv.Attempts+1, s.d.Jitter())
 	f := events.Failure{Status: status, Err: truncate(cause.Error(), 500), Next: v.Next, Dead: v.Dead}
-	if err := s.d.Store.Failed(ctx, dv.DeliveryID, f); err != nil {
+	switch err := s.d.Store.Failed(ctx, dv.DeliveryID, dv.LeasedUntil, f); {
+	case errors.Is(err, events.ErrLeaseLost):
+		// The send outlasted the lease and another claim has the delivery: its outcome is the one that counts.
+		s.met.Count(events.MetricDelivery, 1, ports.Labels{"outcome": "lease_lost"})
+		return "", nil
+	case err != nil:
 		return "", fmt.Errorf("record the failed delivery of %s: %w", dv.Event.ID, err)
 	}
 	if v.Dead {

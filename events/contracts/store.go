@@ -51,6 +51,7 @@ const (
 	CaseDeadIsCounted    = "a dead delivery is never owed again, is counted, and only a dead one can be re-driven"
 	CaseExpireStale      = "a delivery still pending past the window is ended, per realm; recent and settled ones are untouched"
 	CasePurge            = "purge removes old events that nothing is owed for, and only those"
+	CaseStaleClaim       = "a failure from a claim that another replaced changes nothing, and a success is kept from anyone"
 )
 
 // Cases are the obligations of an events.Store (outbound-events.md).
@@ -59,7 +60,7 @@ func Cases() []Case {
 		{CaseAppendOnce, appendOnce}, {CaseAppendTogether, appendTogether}, {CaseIDsIncrease, idsIncrease}, {CaseKeepsWhatItGot, keepsWhatItGot},
 		{CaseFeedExactlyOnce, feedExactlyOnce}, {CaseFeedWhileWriting, feedWhileWriting}, {CaseFeedScoped, feedScoped}, {CaseFanOut, fanOut},
 		{CaseDueIsComplete, dueIsComplete}, {CaseLease, lease}, {CaseDeliveredFinal, deliveredFinal}, {CaseFailureSchedules, failureSchedules},
-		{CaseDeadIsCounted, deadIsCounted}, {CaseExpireStale, expireStale}, {CasePurge, purge},
+		{CaseDeadIsCounted, deadIsCounted}, {CaseExpireStale, expireStale}, {CasePurge, purge}, {CaseStaleClaim, staleClaim},
 	}
 }
 
@@ -483,7 +484,7 @@ func failureSchedules(tb testing.TB, f StoreFactory) {
 	w.append(tb, ev("acme", events.CreditsLow, 1), "s")
 	d := w.claim(tb, 1)[0]
 	next := w.clock.Now().Add(5 * time.Minute)
-	if err := w.b.Store.Failed(context.Background(), d.DeliveryID, events.Failure{Status: 503, Err: "unavailable", Next: next}); err != nil {
+	if err := w.b.Store.Failed(context.Background(), d.DeliveryID, d.LeasedUntil, events.Failure{Status: 503, Err: "unavailable", Next: next}); err != nil {
 		tb.Fatal(err)
 	}
 	w.clock.Advance(4*time.Minute + 59*time.Second)
@@ -495,14 +496,14 @@ func failureSchedules(tb testing.TB, f StoreFactory) {
 	if len(got) != 1 || got[0].Attempts != 1 || got[0].DeliveryID != d.DeliveryID || !got[0].CreatedAt.Equal(epoch) {
 		tb.Fatalf("owed again: %+v", got)
 	}
-	if err := w.b.Store.Failed(context.Background(), d.DeliveryID, events.Failure{Err: "timeout", Next: w.clock.Now().Add(time.Minute)}); err != nil {
+	if err := w.b.Store.Failed(context.Background(), d.DeliveryID, got[0].LeasedUntil, events.Failure{Err: "timeout", Next: w.clock.Now().Add(time.Minute)}); err != nil {
 		tb.Fatal(err)
 	}
 	w.clock.Advance(2 * time.Minute)
 	if got := w.claim(tb, 10); len(got) != 1 || got[0].Attempts != 2 {
 		tb.Fatalf("after a second failure: %+v", got)
 	}
-	if err := w.b.Store.Failed(context.Background(), "00000000-0000-4000-8000-0000000000ff", events.Failure{}); !errors.Is(err, events.ErrNotFound) {
+	if err := w.b.Store.Failed(context.Background(), "00000000-0000-4000-8000-0000000000ff", w.clock.Now(), events.Failure{}); !errors.Is(err, events.ErrNotFound) {
 		tb.Fatalf("failing a delivery that does not exist: %v", err)
 	}
 	if err := w.b.Store.Delivered(context.Background(), "00000000-0000-4000-8000-0000000000ff", 200, w.clock.Now()); !errors.Is(err, events.ErrNotFound) {
@@ -524,7 +525,7 @@ func deadIsCounted(tb testing.TB, f StoreFactory) {
 			acme = d
 		}
 	}
-	if err := w.b.Store.Failed(ctx, acme.DeliveryID, events.Failure{Status: 500, Err: "gave up", Dead: true}); err != nil {
+	if err := w.b.Store.Failed(ctx, acme.DeliveryID, acme.LeasedUntil, events.Failure{Status: 500, Err: "gave up", Dead: true}); err != nil {
 		tb.Fatal(err)
 	}
 	counts, err := w.b.Store.DeadCounts(ctx)
@@ -639,5 +640,54 @@ func purge(tb testing.TB, f StoreFactory) {
 	}
 	if got := w.feed(tb, events.FeedQuery{Realms: []string{"acme", "beta"}, Limit: 10}); len(got) != 1 || got[0].ID != recent.ID {
 		tb.Fatalf("after the second purge: %v", ids(got))
+	}
+}
+
+// staleClaim is the fencing of a lease: a worker that stalled past it and comes back with a failure knows
+// nothing of what happened since, so it must change nothing; one that comes back with a 2xx is reporting a
+// fact, which is kept.
+func staleClaim(tb testing.TB, f StoreFactory) {
+	w := newWorld(tb, f)
+	ctx := context.Background()
+	w.endpoint(tb, "e1", "acme", true, events.CreditsLow)
+	w.append(tb, ev("acme", events.CreditsLow, 1), "s1")
+	old := w.claim(tb, 1)[0]
+	w.clock.Advance(2 * time.Minute) // the first claimant stalled
+	current := w.claim(tb, 1)
+	if len(current) != 1 {
+		tb.Fatalf("a lapsed lease is claimable again, got %d", len(current))
+	}
+	for _, f := range []events.Failure{{Err: "late", Next: w.clock.Now()}, {Err: "late", Dead: true}} {
+		if err := w.b.Store.Failed(ctx, old.DeliveryID, old.LeasedUntil, f); !errors.Is(err, events.ErrLeaseLost) {
+			tb.Fatalf("a failure from the replaced claim must be refused, got %v", err)
+		}
+	}
+	if got := w.claim(tb, 10); len(got) != 0 {
+		tb.Fatal("the refused failure released the delivery from the claim that holds it")
+	}
+	if n := deadTotal(tb, w); n != 0 {
+		tb.Fatalf("the refused failure ended the delivery: %d dead", n)
+	}
+	// The current claim's failure counts, once.
+	if err := w.b.Store.Failed(ctx, current[0].DeliveryID, current[0].LeasedUntil, events.Failure{Err: "real", Next: w.clock.Now().Add(time.Minute)}); err != nil {
+		tb.Fatal(err)
+	}
+	w.clock.Advance(2 * time.Minute)
+	again := w.claim(tb, 1)
+	if len(again) != 1 || again[0].Attempts != 1 {
+		tb.Fatalf("one attempt failed, got %+v", again)
+	}
+	// The stale claimant's 2xx: the host received it, so it is delivered and owed no more.
+	for range 2 {
+		if err := w.b.Store.Delivered(ctx, old.DeliveryID, 200, w.clock.Now()); err != nil {
+			tb.Fatalf("a 2xx is kept from any claimant, and again: %v", err)
+		}
+	}
+	if err := w.b.Store.Failed(ctx, again[0].DeliveryID, again[0].LeasedUntil, events.Failure{Err: "late", Next: w.clock.Now()}); !errors.Is(err, events.ErrLeaseLost) {
+		tb.Fatalf("nothing undoes a delivery, got %v", err)
+	}
+	w.clock.Advance(100 * time.Hour)
+	if got := w.claim(tb, 10); len(got) != 0 {
+		tb.Fatal("a delivered delivery is owed again")
 	}
 }

@@ -47,6 +47,7 @@ type Defects struct {
 	PurgeEverything   bool // an event something is still owed for is purged
 	PurgeNothing      bool // nothing is ever purged
 	DropData          bool // the event's data is not kept
+	UnfencedFailure   bool // a failure is accepted from a claim that another has since replaced
 }
 
 type memDelivery struct {
@@ -202,7 +203,7 @@ func (m *MemStore) Claim(_ context.Context, now time.Time, lease time.Duration, 
 		if !m.Defects.NoLease {
 			d.next = now.Add(lease)
 		}
-		out = append(out, events.Due{DeliveryID: d.id, Event: m.eventByID(d.eventID), Endpoint: ep, Attempts: d.attempts, CreatedAt: d.createdAt})
+		out = append(out, events.Due{DeliveryID: d.id, Event: m.eventByID(d.eventID), Endpoint: ep, Attempts: d.attempts, CreatedAt: d.createdAt, LeasedUntil: d.next})
 	}
 	return out, nil
 }
@@ -227,12 +228,15 @@ func (m *MemStore) Delivered(_ context.Context, id string, _ int, _ time.Time) e
 	return nil
 }
 
-func (m *MemStore) Failed(_ context.Context, id string, f events.Failure) error {
+func (m *MemStore) Failed(_ context.Context, id string, leasedUntil time.Time, f events.Failure) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d, err := m.find(id)
 	if err != nil {
 		return err
+	}
+	if !m.Defects.UnfencedFailure && !m.Defects.NoLease && (d.status != events.Pending || !d.next.Equal(leasedUntil)) {
+		return fmt.Errorf("%w: delivery %s", events.ErrLeaseLost, id)
 	}
 	d.attempts++
 	if f.Dead {

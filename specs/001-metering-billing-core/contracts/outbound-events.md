@@ -111,6 +111,12 @@ marked `dead`, counted (`events_delivery_failed_total{realm,endpoint}`, one page
 window — an endpoint switched off keeps what it is owed — is ended the same way. A dead delivery can be
 re-driven from the admin API, and the feed always has the event.
 
+**Leases.** A worker claims one delivery at a time, as a sender comes free, so the 30 s lease starts with
+the send it covers. A claim is also the fence: a failure is recorded only while the delivery is pending
+under the claim that sent it, so a send that outlasted its lease changes nothing (counted
+`events_delivery_total{outcome="lease_lost"}`). A `2xx` is recorded whoever got it, because the host did
+receive the event.
+
 **Ordering** is not guaranteed — retries alone reorder deliveries. Use the version marker in `data`.
 
 **Host obligations:** verify the signature; dedup on `id`; answer `2xx` fast and process
