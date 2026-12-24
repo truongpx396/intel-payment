@@ -11,11 +11,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/health"
-	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	entitlementpb "github.com/truongpx396/intel-payment/api/entitlementv1"
 	"github.com/truongpx396/intel-payment/metering/adapters/driving/auth"
 )
 
@@ -27,7 +26,7 @@ func TestThePaymentdGRPCServerSurvivesAPanicBeforeTheHandler(t *testing.T) {
 		panic("a nil map in the authenticator")
 	})
 	gs := grpc.NewServer(grpcOptions(panics, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)...)
-	healthpb.RegisterHealthServer(gs, health.NewServer())
+	entitlementpb.RegisterEntitlementServer(gs, entitlementpb.UnimplementedEntitlementServer{})
 	lis := bufconn.Listen(1 << 20)
 	go func() { _ = gs.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///bufnet", grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -40,7 +39,7 @@ func TestThePaymentdGRPCServerSurvivesAPanicBeforeTheHandler(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	for range 2 {
-		if _, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{}); status.Code(err) != codes.Internal {
+		if _, err := entitlementpb.NewEntitlementClient(conn).Resolve(ctx, &entitlementpb.ResolveRequest{}); status.Code(err) != codes.Internal {
 			t.Fatalf("a call whose authentication panicked = %v, want codes.Internal", err)
 		}
 	}

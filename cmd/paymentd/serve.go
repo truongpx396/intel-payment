@@ -17,6 +17,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
 
 	"github.com/truongpx396/intel-payment/billing/adapters/driving/webhookhttp"
@@ -66,6 +68,9 @@ type service struct {
 	// metrics serves /metrics and nothing else on a listener of its own, or is nil while the API listener is private and serves it.
 	metrics *http.Server
 	grpc    *grpc.Server
+	// ready and health are how the service says it is stopping: /readyz on one door, grpc.health.v1 on the other.
+	ready   *stopping
+	health  *health.Server
 	closers []func()
 }
 
@@ -73,6 +78,12 @@ func (s *service) close() {
 	for i := len(s.closers) - 1; i >= 0; i-- {
 		s.closers[i]()
 	}
+}
+
+// unready makes both doors answer that the service is going, while they go on serving.
+func (s *service) unready() {
+	s.ready.now.Store(true)
+	s.health.Shutdown()
 }
 
 func runService(ctx context.Context, s settings, log *slog.Logger, getenv func(string) string) error {
@@ -133,7 +144,9 @@ func runService(ctx context.Context, s settings, log *slog.Logger, getenv func(s
 
 	select {
 	case <-ctx.Done():
-		log.Info("stopping", "timeout", s.ShutdownTimeout.String())
+		log.Info("stopping", "delay", s.ShutdownDelay.String(), "timeout", s.ShutdownTimeout.String())
+		svc.unready()
+		time.Sleep(s.ShutdownDelay) // a balancer learns of a stop after the process does; until then its calls are served
 		return svc.drain(s.ShutdownTimeout)
 	case err := <-errc:
 		_ = svc.http.Close()
@@ -284,10 +297,11 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	if s.MetricsAddr != "" {
 		apiMetrics = nil
 	}
+	svc.ready = &stopping{Readiness: readiness{db: st.DB, ms: st.Migrations, books: st.Books, shards: cfg.Shards}}
 	handler, err := resthandler.New(resthandler.Config{
 		Meter: engine, Balance: engine, Credits: engine, Ledger: st.Books, Transfers: st.Books, Admin: admin, Operations: adminOps, Drift: pgadapter.NewDrift(st.Pool),
 		Auth: s.Authenticator, Clock: system.Clock{}, Logger: log, Legacy429ForLimits: s.Legacy429,
-		Ready: readiness{db: st.DB, ms: st.Migrations, books: st.Books, shards: cfg.Shards}, Metrics: apiMetrics, RequestTimeout: s.RequestTimeout,
+		Ready: svc.ready, Metrics: apiMetrics, RequestTimeout: s.RequestTimeout,
 		Extra: slices.Concat([]resthandler.Route{{Method: http.MethodPost, Path: webhookhttp.Path, Surface: resthandler.Webhook, Handler: door}}, hostRoutes, entRoutes, feedRoutes),
 	})
 	if err != nil {
@@ -314,6 +328,8 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	svc.grpc = grpc.NewServer(grpcOptions(s.Authenticator, log, tlsCfg)...)
 	rpc.Register(svc.grpc)
 	entRPC.Register(svc.grpc)
+	svc.health = health.NewServer()
+	healthpb.RegisterHealthServer(svc.grpc, grpcHealth{Server: svc.health, ready: svc.ready})
 	ok = true
 	return svc, nil
 }
@@ -335,7 +351,7 @@ const (
 // authenticated.
 func grpcOptions(a auth.Authenticator, log *slog.Logger, tlsCfg *tls.Config) []grpc.ServerOption {
 	opts := []grpc.ServerOption{
-		grpc.ChainUnaryInterceptor(grpcserver.RecoveryInterceptor(log), grpcserver.AuthInterceptor(a, log)),
+		grpc.ChainUnaryInterceptor(grpcserver.RecoveryInterceptor(log), openProbes(grpcserver.AuthInterceptor(a, log))),
 		grpc.MaxConcurrentStreams(grpcMaxStreams),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: grpcMinClientPing, PermitWithoutStream: true}),
 		grpc.KeepaliveParams(keepalive.ServerParameters{

@@ -172,6 +172,7 @@ func TestEveryInvalidSettingIsRefusedAndNamesItsVariable(t *testing.T) {
 		{"a legacy-429 flag that is not a boolean", with("PAYMENT_LEGACY_429_FOR_LIMITS", "yes please"), []string{"PAYMENT_LEGACY_429_FOR_LIMITS"}},
 		{"a log level that is not one", with("PAYMENT_LOG_LEVEL", "chatty"), []string{"PAYMENT_LOG_LEVEL"}},
 		{"a shutdown timeout that is not a duration", with("PAYMENT_SHUTDOWN_TIMEOUT", "later"), []string{"PAYMENT_SHUTDOWN_TIMEOUT"}},
+		{"a shutdown delay that is negative", with("PAYMENT_SHUTDOWN_DELAY", "-1s"), []string{"PAYMENT_SHUTDOWN_DELAY"}},
 		{"a shutdown timeout of nothing, which would drop what is in flight", with("PAYMENT_SHUTDOWN_TIMEOUT", "0s"), []string{"PAYMENT_SHUTDOWN_TIMEOUT"}},
 
 		// the bus
