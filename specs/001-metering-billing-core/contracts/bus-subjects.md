@@ -169,7 +169,7 @@ The replay route (`POST /v1/admin/dead-letters/{id}/replay`, [rest-api.md](./res
 - **Only hot functions write intents.** Not a host, not a handler, not an admin script. Redis write access to `billing:outbox:*` or `acct:*` is mint access and is granted to `paymentd` and `payment-worker` only.
 - **Security context is authoritative from the publisher.** A consumer never reads scope, realm or amount from untrusted content; it uses what the publisher stamped after resolving it server-side.
 - **Scheduled work is externally triggered and single-owner.** Request-serving tiers run no in-process ticker.
-- **`billing.warn` and `billing.blocked` are coalesced; intents are not.** A warning repeats every request past a threshold; money never collapses.
+- **`billing.warn` and `billing.blocked` are coalesced; intents are not.** A warning repeats every request past a threshold; money never collapses. A process remembers the last 32768 publications it coalesces; past that the oldest may publish again inside its window.
 - **Retention is explicit.** On Redis Streams, `billing.trim.tick` keeps entries until acked **and** older than `BusRetention` (default 7 d). Never trim un-acked entries — that is deleting money intents.
 - **Backpressure is visible, never silent.** At `BusMaxLen` the hot function returns `BACKPRESSURE`, and `Record` defers to the journal (invariant 16). Nothing is trimmed or dropped to make room.
 - **Hosts are not consumers.** Everything a host needs to hear arrives through [outbound-events.md](./outbound-events.md).
