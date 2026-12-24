@@ -37,6 +37,8 @@ export function LimitMeter({ limit, labels, copy, remedy, formatTime = defaultFo
         <span className="cu-limit-label">{limit.label}</span>
         {limit.scopeHint !== undefined ? <span className="cu-tag">{limit.scopeHint}</span> : null}
       </div>
+      {/* for a balance ceiling this is the figure a person wants; the overdraft it is measured from comes under it */}
+      {available}
       <div className="cu-limit-figure">
         {cap === null ? (
           <>
@@ -52,7 +54,6 @@ export function LimitMeter({ limit, labels, copy, remedy, formatTime = defaultFo
           </>
         )}
       </div>
-      {available}
       {limit.meter !== null ? <Meter meter={limit.meter} tone={limit.tone} label={limit.label} valueText={valueText} /> : null}
       <p className="cu-limit-window cu-muted">{windowText}</p>
       {limit.blocking !== null ? (

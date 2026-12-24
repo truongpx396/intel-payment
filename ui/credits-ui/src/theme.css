@@ -20,9 +20,24 @@
 
 /* numerics in the monospace face, so digits align down a column and a changed figure does not reflow its neighbours */
 .cu-figure, .cu-hero-figure, .cu-ledger td[data-align="end"] { font-family: var(--cu-font-mono); font-variant-numeric: tabular-nums; }
-.cu-hero-figure { font-size: 2rem; margin: 0; }
+.cu-hero-figure { font-size: clamp(1.5rem, 6vw, 2rem); margin: 0; }
+.cu-hero p:not(.cu-hero-figure), .cu-limit p, .cu-offer p { margin: 4px 0; }
+.cu-hero .cu-meter { margin-top: 8px; }
+.cu-notice p { margin: 4px 0 0; }
 
 .cu-limits, .cu-offers, .cu-pools, .cu-breakdown ul, .cu-features { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+/* as many plans to a row as fit, and one to a row on a phone */
+.cu-offers { grid-template-columns: repeat(auto-fill, minmax(min(14rem, 100%), 1fr)); }
+.cu-offer { display: flex; flex-direction: column; align-items: flex-start; }
+.cu-offer button, .cu-offer a[data-action] { margin-top: auto; }
+.cu-plans section + section { margin-top: 16px; }
+
+.cu-panel button { font: inherit; color: var(--cu-text); background: var(--cu-surface); border: 1px solid var(--cu-border); border-radius: var(--cu-radius); padding: 6px 12px; cursor: pointer; }
+.cu-panel button:focus-visible { outline: 2px solid var(--cu-text); outline-offset: 2px; }
+.cu-panel button:disabled { color: var(--cu-muted); cursor: not-allowed; }
+.cu-offer button[data-action="checkout"]:not(:disabled) { color: var(--cu-surface); background: var(--cu-text); border-color: var(--cu-text); }
+#cu-billing > button { margin-top: 8px; }
+
 .cu-tag { border: 1px solid var(--cu-border); border-radius: var(--cu-radius); padding: 0 6px; margin-left: 8px; font-size: 0.75rem; }
 
 /* the meter: the painted width and aria-valuenow both come from --cu-meter-pct */
@@ -48,12 +63,13 @@
 .cu-swatch[data-slot="5"] { background: var(--cu-series-6); }
 .cu-swatch[data-slot="other"], .cu-swatch[data-slot="residual"] { background: var(--cu-series-other); }
 .cu-spend-line { stroke: var(--cu-series-1); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.cu-spend-axis { display: flex; justify-content: space-between; border-top: 1px solid var(--cu-border); font-size: 0.75rem; }
 
 .cu-ledger { overflow-x: auto; }
 .cu-ledger table { width: 100%; border-collapse: collapse; }
 .cu-ledger th, .cu-ledger td { text-align: start; padding: 6px 8px; border-bottom: 1px solid var(--cu-border); }
 .cu-ledger [data-align="end"] { text-align: end; }
 
-.cu-offer button[disabled] { cursor: not-allowed; }
+.cu-ledger time { white-space: nowrap; }
 
 .cu-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
