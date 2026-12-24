@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -222,6 +223,21 @@ func MeterEquivalence(t *testing.T, newHarness func(t *testing.T, o MeterOptions
 		}
 		if got := hot(t, h, s); got != 0 {
 			t.Fatalf("balance = %d, want 0", got)
+		}
+	})
+
+	sub("an identifier over its limit is refused before anything moves", MeterOptions{}, func(t *testing.T, h MeterHarness) {
+		s := ws(t, h)
+		seed(t, h, s, "", 1000)
+		long := strings.Repeat("k", 513)
+		_, err := h.Meter.Record(ctx, event(h, s, long))
+		wantErr(t, err, domain.ErrInvalid)
+		_, err = h.Meter.Grant(ctx, domain.Grant{Scope: s, Amount: 1, IdemKey: long, Reason: "purchase"})
+		wantErr(t, err, domain.ErrInvalid)
+		_, err = h.Meter.Admit(ctx, s, domain.AdmitRequest{Resource: strings.Repeat("r", 129), MaxCost: 1})
+		wantErr(t, err, domain.ErrInvalid)
+		if got := hot(t, h, s); got != 1000 {
+			t.Fatalf("nothing may move for a refused identifier, balance %d", got)
 		}
 	})
 
