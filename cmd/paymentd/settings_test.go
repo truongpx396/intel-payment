@@ -172,6 +172,7 @@ func TestEveryInvalidSettingIsRefusedAndNamesItsVariable(t *testing.T) {
 		{"a legacy-429 flag that is not a boolean", with("PAYMENT_LEGACY_429_FOR_LIMITS", "yes please"), []string{"PAYMENT_LEGACY_429_FOR_LIMITS"}},
 		{"a log level that is not one", with("PAYMENT_LOG_LEVEL", "chatty"), []string{"PAYMENT_LOG_LEVEL"}},
 		{"a shutdown timeout that is not a duration", with("PAYMENT_SHUTDOWN_TIMEOUT", "later"), []string{"PAYMENT_SHUTDOWN_TIMEOUT"}},
+		{"a shutdown delay that is negative", with("PAYMENT_SHUTDOWN_DELAY", "-1s"), []string{"PAYMENT_SHUTDOWN_DELAY"}},
 		{"a shutdown timeout of nothing, which would drop what is in flight", with("PAYMENT_SHUTDOWN_TIMEOUT", "0s"), []string{"PAYMENT_SHUTDOWN_TIMEOUT"}},
 
 		// the bus
@@ -475,6 +476,23 @@ func TestBearerTokensOverAReachablePlaintextListenerAreWarnedAboutUnlessTLSIsCon
 	} {
 		if got := warned(t, tc.env, "PAYMENT_TLS_CERT_FILE"); got != tc.want {
 			t.Errorf("%s: warned = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Tracing is off unless a collector is named, and a value that cannot be one stops the service.
+func TestAnUnusableTracingSettingStopsTheServiceNamingIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, value string }{
+		{"PAYMENT_OTLP_ENDPOINT", "collector:4318"}, {"PAYMENT_OTLP_ENDPOINT", "ftp://collector"}, {"PAYMENT_OTLP_ENDPOINT", "http://"},
+		{"PAYMENT_OTLP_ENDPOINT", "http://user:pw@collector:4318"},
+		{"PAYMENT_TRACE_SAMPLE_RATIO", "0"}, {"PAYMENT_TRACE_SAMPLE_RATIO", "1.5"}, {"PAYMENT_TRACE_SAMPLE_RATIO", "-1"}, {"PAYMENT_TRACE_SAMPLE_RATIO", "half"},
+	} {
+		_, err := parseSettings(getenv(with(tc.name, tc.value)))
+		if err == nil || !strings.Contains(err.Error(), tc.name) {
+			t.Errorf("%s=%q: %v, want a refusal naming the variable", tc.name, tc.value, err)
+		} else if strings.Contains(err.Error(), "pw") {
+			t.Errorf("%s: the refusal repeats a credential", tc.name)
 		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -421,7 +420,7 @@ func (s *Intents) firstNotOlderThan(ctx context.Context, subj string, limit uint
 		mid := lo + (hi-lo)/2
 		m, err := s.getMsg(ctx, mid, subj)
 		switch {
-		case err != nil && strings.Contains(err.Error(), "no message found"):
+		case errors.Is(err, jetstream.ErrMsgNotFound):
 			hi = mid // nothing at or after mid for this subject
 		case err != nil:
 			return 0, fmt.Errorf("natsjetstream: read message %d: %w", mid, err)

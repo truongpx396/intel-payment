@@ -78,10 +78,13 @@ func (s *AdminOps) Submit(ctx context.Context, op ports.AdminOperation) (ports.A
 	return have, false, nil
 }
 
-// Get implements ports.AdminOperationStore. The id is compared as text, so one that is not a UUID is not found rather than an error of
-// the database's.
+// Get implements ports.AdminOperationStore. An id that is not a UUID is not found rather than an error of the database's.
 func (s *AdminOps) Get(ctx context.Context, realm, id string) (ports.AdminOperation, error) {
-	o, err := scanAdminOp(s.pool.QueryRow(ctx, `SELECT `+adminOpColumns+` FROM admin_operations WHERE realm = $1 AND id::text = $2`, realm, id))
+	key, ok := uuidOf(id)
+	if !ok {
+		return ports.AdminOperation{}, fmt.Errorf("%w: operation %q", domain.ErrNotFound, id)
+	}
+	o, err := scanAdminOp(s.pool.QueryRow(ctx, `SELECT `+adminOpColumns+` FROM admin_operations WHERE realm = $1 AND id = $2`, realm, key))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return ports.AdminOperation{}, fmt.Errorf("%w: operation %q", domain.ErrNotFound, id)
@@ -120,8 +123,12 @@ func (s *AdminOps) Finish(ctx context.Context, id string, attempt int, status po
 	if len(result) > 0 {
 		res = string(result)
 	}
+	key, ok := uuidOf(id)
+	if !ok {
+		return false, nil // no operation has this id, so there is no claim to hold
+	}
 	tag, err := s.pool.Exec(ctx, `UPDATE admin_operations SET status = $3, result = $4::jsonb, error = NULLIF($5, ''), finished_at = $6, lease_until = NULL
-		WHERE id::text = $1 AND status = 'running' AND attempts = $2`, id, attempt, string(status), res, errText, s.clock.Now())
+		WHERE id = $1 AND status = 'running' AND attempts = $2`, key, attempt, string(status), res, errText, s.clock.Now())
 	if err != nil {
 		return false, fmt.Errorf("postgres: record the outcome of operation %q: %w", id, err)
 	}

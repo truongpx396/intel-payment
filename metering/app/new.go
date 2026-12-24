@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/truongpx396/intel-payment/metering"
 	"github.com/truongpx396/intel-payment/metering/domain"
@@ -29,6 +30,7 @@ type Deps struct {
 	Clock     ports.Clock          // required: the core reads no clock. adapters/driven/system.Clock{}
 	IDs       ports.IDSource       // required by the writer; adapters/driven/system.IDs
 	Metrics   ports.Metrics        // default: no-op. Invariant 15 needs a real one in production
+	Log       *slog.Logger         // default: slog.Default()
 }
 
 // validate checks everything the Meter needs. The writer checks its own extras (IDs, Archive).
@@ -57,6 +59,7 @@ type meter struct {
 	cfg  metering.Config
 	d    Deps
 	met  ports.Metrics
+	log  *slog.Logger
 	reh  *rehydrator
 	warn *coalescer
 }
@@ -84,7 +87,11 @@ func build(cfg metering.Config, d Deps) (*meter, error) {
 	if met == nil {
 		met = nopMetrics{}
 	}
-	return &meter{cfg: cfg, d: d, met: met, reh: newRehydrator(cfg, d, met), warn: newCoalescer(d.Clock, coalesceWindow)}, nil
+	log := d.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	return &meter{cfg: cfg, d: d, met: met, log: log, reh: newRehydrator(cfg, d, met), warn: newCoalescer(d.Clock, coalesceWindow)}, nil
 }
 
 type nopMetrics struct{}

@@ -25,18 +25,23 @@ curl -sf localhost:8080/readyz   # {"status":"ready","migrations":"head","shards
 journals to Postgres and answers `202`, which a service pulled out of rotation could not. **Order:** migrate →
 `payment-worker` → `paymentd`. The worker is the sole durable writer and opens the shards on first start.
 
-**Stopping.** `paymentd` on `SIGTERM` closes its listeners at once and answers the calls it already took (a
+**Stopping.** `paymentd` on `SIGTERM` answers not ready on `/readyz` and `grpc.health.v1`, goes on serving for
+`PAYMENT_SHUTDOWN_DELAY` (default none; about 5 s behind a balancer), then closes its listeners and answers the calls it already took (a
 `Record` settles or is journalled) up to `PAYMENT_SHUTDOWN_TIMEOUT`; past that it cuts the rest, exits 1 and says so,
 and the caller retries with the same `Idempotency-Key`, which is booked once. `payment-worker` finishes the batch in
 hand, then releases each shard by name, so a replica takes them over within `PAYMENT_OWNERSHIP_RETRY`. It then closes the entitlement cache's bus subscription, waiting up to one more second: a subscription stuck behind a Redis that is not
 answering is logged (`did not stop in time`) and left to the exit, so a stalled Redis cannot hold a stop longer than that. Set the
-orchestrator's kill grace period above `PAYMENT_SHUTDOWN_TIMEOUT` plus a second. A worker that is killed instead of stopped loses
+orchestrator's kill grace period above `PAYMENT_SHUTDOWN_DELAY` plus `PAYMENT_SHUTDOWN_TIMEOUT` plus a second. A worker that is killed instead of stopped loses
 its locks with its connections; whatever it had been handed and not acknowledged is claimed by the next worker after
 `PAYMENT_BUS_ACK_WAIT`, and booked once.
 
-**Connections.** A worker holds one PostgreSQL connection per shard it owns. At the default 256 shards one worker
-needs ~272; the compose Postgres is started with `max_connections=400`. Run replicas to divide the shards, or lower
-`PAYMENT_SHARDS` before the first start (it cannot be changed afterwards without a reshard).
+**Connections.** A worker holds one PostgreSQL connection per shard it owns, and one more that marks it as running.
+Running workers divide the shards: each keeps at most `ceil(shards / workers)`, giving up the rest to a newcomer within a
+few `PAYMENT_OWNERSHIP_RETRY`s, and taking all of them when it is alone. At the default 256 shards a worker on its own
+needs ~272, and any replica may become that worker, so size `max_connections` (the compose Postgres is started with 400)
+for one holding everything plus the others' shares during a handover, or lower `PAYMENT_SHARDS` before the first start
+(it cannot be changed afterwards without a reshard). A shard given up that no other worker takes is taken back after two
+rounds, with a warning (`took back shards that no other writer took`): look at the other replica.
 
 ---
 

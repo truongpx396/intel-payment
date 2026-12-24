@@ -387,6 +387,8 @@ type Inbox interface {
 	// Park stores a delivery whose verification is UNAVAILABLE (not failed), raw body included,
 	// until verification can be retried. The body is not parsed, so eventID is a stable name for
 	// the delivery ("parked:" + the body's SHA-256): a redelivery of the same bytes is one row.
+	// An account holds a bounded number of parked deliveries: past it a new one is ErrParkedFull, and one already
+	// held still succeeds.
 	Park(ctx context.Context, provider domain.Provider, account, eventID string, raw []byte, headers http.Header) error
 
 	// Lease claims up to n events due for processing (received, failed past backoff, or a
@@ -394,10 +396,14 @@ type Inbox interface {
 	// two processors never hold the same event, and an event is not leased while an earlier one of
 	// the same customer is still being worked — a customer's events are handled in the provider's order.
 	Lease(ctx context.Context, n int, ttl time.Duration) ([]LeasedEvent, error)
-	MarkProcessed(ctx context.Context, id string, outcome string) error // processed | ignored
+	// MarkProcessed: processed | ignored. Accepted from a processor whose lease has lapsed too (success
+	// is a fact whoever reports it), and idempotent: a finished event keeps the outcome it has.
+	MarkProcessed(ctx context.Context, id string, outcome string) error
 	// MarkFailed records a failed attempt and schedules the next; past the attempt cap the event
-	// is dead, and the caller pages. It reports whether the event is now dead.
-	MarkFailed(ctx context.Context, id string, cause error, retryAt time.Time) (dead bool, err error)
+	// is dead, and the caller pages. It reports whether the event is now dead. attempt is
+	// LeasedEvent.Attempts and fences the call: if the event has been leased again or finished since,
+	// nothing is written and it is ErrLeaseLost.
+	MarkFailed(ctx context.Context, id string, attempt int, cause error, retryAt time.Time) (dead bool, err error)
 
 	// The parked half. A parked delivery is retried by payment-worker's webhook loop: Promote when it now
 	// verifies (the body is deleted that moment), RetryParked while verification is still
@@ -551,6 +557,8 @@ provider → POST /webhooks/{provider}/{account}
         invalid → 400 invalid_signature, billing_webhook_verify_failed_total{provider}, SECURITY
                   event, STOP. Never 2xx, never partial processing.
         unavailable (PayPal's API down) → Inbox.Park(raw) → 202. Retried by payment-worker's webhook loop.
+                  The account already holds its bound of parked deliveries → 503 parked_full.
+        throttled (the account's budget of verify calls is spent) → 503 verification_throttled, nothing stored.
   4. Inbox.Persist(normalized event) — an existing (account, event id) is a no-op.
   5. 200. Publish billing.webhook.received as a latency hint.
 ```
@@ -567,6 +575,15 @@ tolerance does not turn a genuine delivery — which the provider was told `202`
 provider or account differs from the route's is an adapter defect, answered `500`, never filed. Metrics
 are counted only after the route has resolved to a registered provider and a live account, so no
 label is ever keyed on what an unauthenticated caller typed.
+
+**A flood is bounded.** The route takes anyone's post, and an adapter that verifies by calling its provider (PayPal) would
+spend a call on every forgery and, once the provider rate-limited it, store every one. So that adapter refuses first what
+the provider cannot have sent (an algorithm other than `SHA256withRSA`, a certificate URL that is not `https` on
+`paypal.com` or under it), then rations its calls by account (`PAYMENT_PAYPAL_VERIFY_PER_SECOND`, five seconds' worth at
+once, per process), and the inbox holds at most `PAYMENT_WEBHOOK_MAX_PARKED` parked deliveries for an account. Both
+refusals are `503`, so a genuine delivery is sent again rather than lost, and both are counted on
+`billing_webhook_refused_total`. A parked delivery is named by its bytes alone: a name taken from an unverified header
+(PayPal's transmission id) would let a forgery that arrived first swallow the genuine delivery behind a `202`.
 
 Nothing in stage 1 touches money, so it can run on a single transaction's latency and answer every
 duplicate `200` without a retry storm. **The only way a verified delivery is lost is a failure
@@ -637,6 +654,14 @@ in a realm other than the customer's fails loudly: money was taken for something
 not sell. An event that names a payment and not a customer (a dispute) takes its scope from that payment's
 own record. `Lease` hands a customer's events out one at a time, oldest provider timestamp first, so two
 processors never work one customer's money at once.
+
+**Leases are fenced.** A processor can outlive its lease (a pause, a slow provider call), and another
+then takes the event over. The attempt number names a lease, so a failure reported by the earlier holder
+is refused (`ErrLeaseLost`): it cannot turn a finished event back into a failed or dead one, release the
+newer holder's claim or page. It is counted (`billing_webhook_lease_lost_total`) and not retried. A
+success is recorded whoever reports it. The lease does not stop the earlier holder's work, so for the
+time both run, "one customer's events one at a time" is a matter of the TTL being long enough; a rising
+counter says it is not.
 
 **Every step is idempotent**, which is what makes the lease-and-retry model safe: `Meter.Grant` is
 keyed on a provider id (unique per realm and op — one payment can mint once, for one scope),

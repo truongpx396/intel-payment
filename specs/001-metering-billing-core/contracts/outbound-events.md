@@ -111,6 +111,12 @@ marked `dead`, counted (`events_delivery_failed_total{realm,endpoint}`, one page
 window — an endpoint switched off keeps what it is owed — is ended the same way. A dead delivery can be
 re-driven from the admin API, and the feed always has the event.
 
+**Leases.** A worker claims one delivery at a time, as a sender comes free, so the 30 s lease starts with
+the send it covers. A claim is also the fence: a failure is recorded only while the delivery is pending
+under the claim that sent it, so a send that outlasted its lease changes nothing (counted
+`events_delivery_total{outcome="lease_lost"}`). A `2xx` is recorded whoever got it, because the host did
+receive the event.
+
 **Ordering** is not guaranteed — retries alone reorder deliveries. Use the version marker in `data`.
 
 **Host obligations:** verify the signature; dedup on `id`; answer `2xx` fast and process
@@ -143,7 +149,7 @@ stores the last `id` it processed and resumes from it; there is no server-side c
 - An endpoint receives only the types it subscribed to, and only its own realm's events.
 - The feed returns every event after a cursor exactly once, in `id` order, across pages.
 - An endpoint resolving to a private address is refused before any request is sent — a private, loopback, link-local, unspecified or
-  multicast address, an IPv4-mapped form of one, and the IPv6 forms that carry an IPv4 address (NAT64, 6to4); a redirect is not followed;
+  multicast address, an IPv4-mapped form of one, Teredo and local-use NAT64 (`2001::/32`, `64:ff9b:1::/48`), and the IPv6 forms that carry an IPv4 address (NAT64, 6to4); a redirect is not followed;
   the body is capped. A fuzz target holds the classifier to `net/netip`'s own predicates.
 
 These are `events/contracts.StoreContract` (15 cases, over an in-memory store and PostgreSQL), the dispatcher and recorder tests, the

@@ -54,9 +54,16 @@ func groupStats(ctx context.Context, rdb goredis.UniversalClient, key, group str
 	return st, nil
 }
 
+// The replies are told apart by their code, which is the first word of a reply Redis itself sent: an error that only
+// mentions one is not one.
+
+// isNoGroup is a stream or a consumer group that is not there.
 func isNoGroup(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "NOGROUP") || strings.Contains(err.Error(), "no such key"))
+	return goredis.HasErrorPrefix(err, "NOGROUP") || goredis.HasErrorPrefix(err, "no such key")
 }
+
+// isBusyGroup is a consumer group that is already there.
+func isBusyGroup(err error) bool { return goredis.HasErrorPrefix(err, "BUSYGROUP") }
 
 // streamID is a Redis stream entry id, `<ms>-<seq>`.
 type streamID struct{ ms, seq uint64 }

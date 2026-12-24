@@ -73,12 +73,12 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer) in
 func runWorker(ctx context.Context, s settings, log *slog.Logger, getenv func(string) string) error {
 	cfg := s.Engine
 	// A worker holds one connection per shard it owns, plus those its batches use.
-	st, err := wiring.Open(ctx, cfg, cfg.Shards+16)
+	st, err := wiring.Open(ctx, cfg, "payment-worker", cfg.Shards+16)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusStreams}, cfg, st.Redis)
+	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: envcfg.BusStreams}, cfg, st.Redis, wiring.Watch{})
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func runWorker(ctx context.Context, s settings, log *slog.Logger, getenv func(st
 	}
 	deps := app.Deps{
 		Pricers: wiring.Pricers(cfg.MaxOperationAmount), Balance: st.Hot, Books: st.Books, Limits: st.Config, Pools: st.Config, RateCards: st.Config,
-		Journal: st.Journal, Bus: bus, Stream: stream, Clock: system.Clock{}, IDs: &system.IDs{}, Metrics: metrics,
+		Journal: st.Journal, Bus: bus, Stream: stream, Clock: system.Clock{}, IDs: &system.IDs{}, Metrics: metrics, Log: log,
 	}
 	if cfg.LedgerGranularity == metering.GranularityRollup {
 		deps.Archive = pgarchive.New(st.Pool)
@@ -119,7 +119,7 @@ func runWorker(ctx context.Context, s settings, log *slog.Logger, getenv func(st
 		return err
 	}
 	pay, err := payments.NewWorker(payments.Common{
-		Books: payments.OpenBooks(st.Pool, system.Clock{}), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
+		Books: payments.OpenBooks(st.Pool, system.Clock{}, s.Payments), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
 		Settings: s.Payments, SubjectPrefix: cfg.SubjectPrefix,
 	}, payments.Money{Meter: engine, Lots: st.Books, Balances: engine})
 	if err != nil {
@@ -279,7 +279,10 @@ func serveOps(addr string, metrics http.Handler, log *slog.Logger) (*http.Server
 		_, _ = io.WriteString(w, `{"status":"ok"}`+"\n")
 	})
 	mux.Handle("GET /metrics", metrics)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
+	srv := &http.Server{
+		Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second,
+		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
 	shown := ln.Addr().String()
 	if ln.Addr().Network() == "unix" {
 		shown = "unix:" + shown

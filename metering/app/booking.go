@@ -70,7 +70,7 @@ func (w *Writer) bookRun(ctx context.Context, shard domain.Shard, ds []ports.Del
 		}
 		res.regressed = b.regressed
 		effects = b.effects
-		w.noteGap(scope.Tag(), gap)
+		w.noteGap(shard, scope.Tag(), gap)
 		return nil
 	})
 	if err != nil {

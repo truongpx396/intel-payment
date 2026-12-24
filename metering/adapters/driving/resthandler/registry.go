@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -198,6 +199,8 @@ func (g *Registry) Validate() error {
 
 // Options configure the handler a registry builds.
 type Options struct {
+	// Instrument, if set, wraps each route's handler from the outside, authentication included: a tracer's server span.
+	Instrument func(Route, http.Handler) http.Handler
 	// Auth authenticates /v1 routes. Required when the table has any.
 	Auth         auth.Authenticator
 	Logger       *slog.Logger
@@ -233,6 +236,9 @@ func (g *Registry) Handler(o Options) (http.Handler, error) {
 			}
 			h = authenticate(o.Auth, r.Privilege, o.Logger, h)
 		}
+		if o.Instrument != nil {
+			h = o.Instrument(r, h)
+		}
 		rt.add(r, h)
 	}
 	return rt.guard(o.MaxBodyBytes, o.RequestTimeout), nil
@@ -258,7 +264,7 @@ func authenticate(a auth.Authenticator, need auth.Privilege, log *slog.Logger, n
 		case err != nil:
 			// The credential could not be checked. That is the service failing, and never a stranger's access.
 			if log != nil {
-				log.Error("authentication failed", "error", err)
+				log.ErrorContext(r.Context(), "authentication failed", "error", err)
 			}
 			writeError(w, http.StatusInternalServerError, "internal", "internal error")
 			return
@@ -299,24 +305,33 @@ func (rt *router) add(r Route, h http.Handler) {
 	rt.entries = append(rt.entries, entry{method: r.Method, segs: segs, literals: lit, h: h})
 }
 
-func (e entry) match(segs []string) (map[string]string, bool) {
+func isValue(seg string) bool { return strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") }
+
+// matches reports whether a path of these segments is this entry's. It allocates nothing: it runs for every route on
+// every request.
+func (e *entry) matches(segs []string) bool {
 	if len(segs) != len(e.segs) {
-		return nil, false
+		return false
 	}
-	vals := map[string]string{}
 	for i, s := range e.segs {
-		if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		if isValue(s) {
 			if segs[i] == "" {
-				return nil, false
+				return false
 			}
-			vals[s[1:len(s)-1]] = segs[i]
-			continue
-		}
-		if s != segs[i] {
-			return nil, false
+		} else if s != segs[i] {
+			return false
 		}
 	}
-	return vals, true
+	return true
+}
+
+// bind sets the request's path values from segments the entry matches.
+func (e *entry) bind(r *http.Request, segs []string) {
+	for i, s := range e.segs {
+		if isValue(s) {
+			r.SetPathValue(s[1:len(s)-1], segs[i])
+		}
+	}
 }
 
 func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -331,47 +346,70 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		segs[i] = u
 	}
 	var best *entry
-	var bestVals map[string]string
-	allow := map[string]bool{}
 	for i := range rt.entries {
 		e := &rt.entries[i]
-		vals, ok := e.match(segs)
-		if !ok {
-			continue
-		}
-		allow[e.method] = true
-		if e.method == r.Method && (best == nil || e.literals > best.literals) {
-			best, bestVals = e, vals
+		if e.method == r.Method && (best == nil || e.literals > best.literals) && e.matches(segs) {
+			best = e
 		}
 	}
-	switch {
-	case best != nil:
-		for k, v := range bestVals {
-			r.SetPathValue(k, v)
-		}
+	if best != nil {
+		best.bind(r, segs)
 		best.h.ServeHTTP(w, r)
-	case len(allow) > 0:
-		list := make([]string, 0, len(allow))
-		for m := range allow {
-			list = append(list, m)
-		}
-		sort.Strings(list)
-		w.Header().Set("Allow", strings.Join(list, ", "))
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "this path does not answer "+r.Method)
-	default:
-		writeError(w, http.StatusNotFound, "not_found", "no such route")
+		return
 	}
+	var allow []string
+	for i := range rt.entries {
+		if e := &rt.entries[i]; e.matches(segs) && !slices.Contains(allow, e.method) {
+			allow = append(allow, e.method)
+		}
+	}
+	if len(allow) == 0 {
+		writeError(w, http.StatusNotFound, "not_found", "no such route")
+		return
+	}
+	sort.Strings(allow)
+	w.Header().Set("Allow", strings.Join(allow, ", "))
+	writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "this path does not answer "+r.Method)
 }
 
+// begun notes whether a response has started: after that no 500 can be sent.
+type begun struct {
+	http.ResponseWriter
+	yes bool
+}
+
+func (b *begun) WriteHeader(code int) {
+	b.yes = b.yes || code >= http.StatusOK // 1xx is not the response
+	b.ResponseWriter.WriteHeader(code)
+}
+
+func (b *begun) Write(p []byte) (int, error) {
+	b.yes = true
+	return b.ResponseWriter.Write(p)
+}
+
+// Unwrap lets http.ResponseController reach the server's writer.
+func (b *begun) Unwrap() http.ResponseWriter { return b.ResponseWriter }
+
 // guard caps request bodies, gives every request its deadline, and turns a panic into one 500: a Tier-0 service that dies on
-// one bad request has turned that request into an outage.
+// one bad request has turned that request into an outage. A response that had already started is aborted instead, so that
+// the caller sees it was cut short, and http.ErrAbortHandler is the server's to act on.
 func (rt *router) guard(maxBody int64, timeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out := &begun{ResponseWriter: w}
 		defer func() {
-			if p := recover(); p != nil {
-				rt.log.Error("request panicked", "route", r.Method+" "+r.URL.Path, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
-				writeError(w, http.StatusInternalServerError, "internal", "internal error")
+			p := recover()
+			if p == nil {
+				return
 			}
+			if p == http.ErrAbortHandler { //nolint:errorlint // the server compares the value itself
+				panic(p)
+			}
+			rt.log.ErrorContext(r.Context(), "request panicked", "route", r.Method+" "+r.URL.Path, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			if out.yes {
+				panic(http.ErrAbortHandler)
+			}
+			writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		}()
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		if timeout > 0 {
@@ -379,6 +417,6 @@ func (rt *router) guard(maxBody int64, timeout time.Duration) http.Handler {
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		rt.ServeHTTP(w, r)
+		rt.ServeHTTP(out, r)
 	})
 }

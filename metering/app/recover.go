@@ -34,6 +34,7 @@ const (
 func (w *Writer) Recover(ctx context.Context, shard domain.Shard, reason string) error {
 	start := w.d.Clock.Now()
 	label := ports.Labels{"shard": fmt.Sprint(int(shard))}
+	defer w.forget(shard) // what was remembered of the shard is what recovery changes
 	rec, err := w.d.Books.EnsureShard(ctx, shard)
 	if err != nil {
 		return err

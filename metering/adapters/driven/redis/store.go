@@ -87,7 +87,15 @@ func (s *Store) checkAmount(a domain.Credits) error {
 	return nil
 }
 
+// callerKey holds the context a port method was called with, under the adapter's own budget.
+type callerKey struct{}
+
+// withTimeout gives one hot operation its budget, remembering the context the caller passed in so that a
+// failure can be told apart (failed).
 func (s *Store) withTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, kept := ctx.Value(callerKey{}).(context.Context); !kept {
+		ctx = context.WithValue(ctx, callerKey{}, ctx)
+	}
 	return context.WithTimeout(ctx, d)
 }
 
@@ -104,7 +112,7 @@ func (s *Store) call(ctx context.Context, fn string, ro bool, keys []string, arg
 		v, err = s.rdb.FCall(ctx, fn, keys, args...).Result()
 	}
 	if err != nil {
-		return nil, wrapErr(fn, err)
+		return nil, failed(ctx, fn, err)
 	}
 	return asReply(v)
 }
@@ -123,12 +131,12 @@ func (s *Store) mutate(ctx context.Context, fn string, keys []string, args ...an
 	}
 	conn, err := s.pin(ctx, keys[0])
 	if err != nil {
-		return nil, wrapErr(fn, err)
+		return nil, failed(ctx, fn, err)
 	}
 	defer func() { _ = conn.Close() }()
 	v, err := conn.FCall(ctx, fn, keys, args...).Result()
 	if err != nil {
-		return nil, wrapErr(fn, err)
+		return nil, failed(ctx, fn, err)
 	}
 	r, err := asReply(v)
 	if err != nil || r.status() != "APPLIED" {
@@ -140,7 +148,7 @@ func (s *Store) mutate(ctx context.Context, fn string, keys []string, args ...an
 	}
 	got, err := conn.WaitAOF(ctx, local, replicas, s.cfg.RecordTimeout).Result()
 	if err != nil {
-		return nil, wrapErr("WAITAOF", err)
+		return nil, failed(ctx, "WAITAOF", err)
 	}
 	if len(got) != 2 || int(got[0]) < local || int(got[1]) < replicas {
 		return nil, fmt.Errorf("%w: %s applied but WAITAOF %d/%d not confirmed (got %v)", domain.ErrHotStoreUnavailable, fn, local, replicas, got)
@@ -166,7 +174,7 @@ func (s *Store) pin(ctx context.Context, key string) (*goredis.Conn, error) {
 // Ping reports whether the hot tier is reachable.
 func (s *Store) Ping(ctx context.Context) error {
 	if err := s.rdb.Ping(ctx).Err(); err != nil {
-		return wrapErr("PING", err)
+		return failed(ctx, "PING", err)
 	}
 	return nil
 }

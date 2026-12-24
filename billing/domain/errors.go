@@ -38,6 +38,14 @@ var (
 	ErrChargeDeclined = errors.New("the provider refused the charge")
 	// ErrNotImplemented is what a stub answers; production code never returns it.
 	ErrNotImplemented = errors.New("not implemented")
+	// ErrLeaseLost: the inbox event was leased again, or finished, since the caller leased it, so what the caller has to
+	// report about a failure is stale. It is not an error to retry: whoever holds the event decides what becomes of it.
+	ErrLeaseLost = errors.New("the inbox lease was taken over")
+	// ErrVerificationThrottled: the account has had its budget of calls to the provider for now. The delivery is neither
+	// accepted nor stored; the provider sends it again.
+	ErrVerificationThrottled = errors.New("webhook verification budget spent")
+	// ErrParkedFull: the account already holds as many unverified deliveries as it may.
+	ErrParkedFull = errors.New("too many parked deliveries")
 )
 
 // The engine's errors, which billing reuses as they are (a payment can be invalid, missing, already there, or a replay of

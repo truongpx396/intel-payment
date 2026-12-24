@@ -1,7 +1,7 @@
 # Go engineering review — 2026-11-21
 
 A senior-level review of the whole Go codebase at `main` @ `74372b0`: idiom and style, implementation patterns, scalability,
-reliability and security. It is a **backlog, not a change**: nothing here is fixed yet. Each finding is written so that an
+reliability and security. It was written as a **backlog**; F01–F24 were then fixed in #67, and the index says so. The entries describe the code as it was reviewed. Each finding is written so that an
 engineer or a model picking it up can fix it the way this repository requires (red test first, contract in the same commit,
 real verification output) without re-deriving the analysis.
 
@@ -51,31 +51,31 @@ refinement.
 
 | ID | Sev | Area | Finding | Status |
 |---|---|---|---|---|
-| [F01](#f01) | P1 | reliability | Redis client ignores context deadlines: `AdmitTimeout` 250 ms can take up to the 5 s socket timeout | CONFIRMED |
-| [F02](#f02) | P1 | reliability, observability | A caller's cancellation is classified as a hot-store outage (fail-open counted, journal path taken) | CONFIRMED |
-| [F03](#f03) | P1 | observability | `metering_writer_seq_gap_seconds` is process-global under a per-shard label and is never cleared on shard release, so it pages forever | CONFIRMED |
-| [F04](#f04) | P1 | correctness | With `PAYMENT_BUS=nats_jetstream`, entitlement evictions never reach `paymentd` (stale for the cache TTL) | CONFIRMED |
-| [F05](#f05) | P1 | correctness, security | No length or charset bounds on `idem_key`, `rate_key`, subjects or attributes: a hot charge can become unbookable | PLAUSIBLE |
-| [F06](#f06) | P2 | scalability | The first worker takes every shard; replicas don't divide them (the docs say they do) | CONFIRMED |
-| [F07](#f07) | P2 | scalability | Each idle shard poll costs 4 Postgres statements and about 7 Redis commands (~4k + ~7k/s at 256 shards) | CONFIRMED (cost not measured) |
-| [F08](#f08) | P2 | correctness | Event dispatcher: a batch outlives its lease (duplicate sends), and completion is not fenced | CONFIRMED |
-| [F09](#f09) | P2 | correctness | Billing inbox: `MarkProcessed`/`MarkFailed` are not fenced by the lease | CONFIRMED |
-| [F10](#f10) | P2 | performance | `WHERE id::text = $1` cannot use the uuid primary key index | PLAUSIBLE (EXPLAIN not run) |
-| [F11](#f11) | P2 | observability | `metering_price_error_total` labels a caller-supplied `rate_key` (unbounded cardinality) | CONFIRMED |
-| [F12](#f12) | P2 | reliability, security | gRPC: entitlement handlers have no panic recovery; no keepalive or stream limits | CONFIRMED |
-| [F13](#f13) | P2 | reliability | Shutdown closes listeners at once (no readiness drain); no gRPC health service | CONFIRMED |
-| [F14](#f14) | P2 | reliability | NATS dialled with defaults: gives up for good after about 2 minutes of outage, silently | CONFIRMED |
-| [F15](#f15) | P2 | security | PayPal: any well-formed forgery costs an outbound API call, and a PayPal 429 parks the raw body | CONFIRMED |
-| [F16](#f16) | P3 | reliability | Postgres session defaults: no `application_name`, no writer `lock_timeout`; PgBouncer constraints undocumented | CONFIRMED |
-| [F17](#f17) | P3 | performance | The warn/blocked coalescer sweeps O(n) under a global lock once past 4096 live keys, with no hard cap | CONFIRMED |
-| [F18](#f18) | P3 | performance, idiom | Hand-rolled REST router: linear scan plus a map allocation per candidate route per request | CONFIRMED (cost not measured) |
-| [F19](#f19) | P3 | idiom | Errors are matched by message text where typed helpers exist | CONFIRMED |
-| [F20](#f20) | P3 | performance | Entitlement cache: one global epoch, so any eviction discards every concurrent load | CONFIRMED (cost not measured) |
-| [F21](#f21) | P3 | security | SSRF guard: Teredo and local-use NAT64 ranges are not refused | CONFIRMED |
-| [F22](#f22) | P3 | observability, idiom | `http.Server.ErrorLog` unset; panic recovery swallows `http.ErrAbortHandler` | CONFIRMED |
-| [F23](#f23) | P3 | operations | TLS certificates are loaded once; rotation needs a restart | CONFIRMED |
-| [F24](#f24) | P3 | observability | No tracing, no request or trace id in logs; `ports.Metrics` has no context, so no exemplars | CONFIRMED |
-| [F25](#f25) | P3 | maintainability | Cognitive-complexity hot spots worth splitting behind existing tests | CONFIRMED |
+| [F01](#f01) | P1 | reliability | Redis client ignores context deadlines: `AdmitTimeout` 250 ms can take up to the 5 s socket timeout | FIXED in #67 |
+| [F02](#f02) | P1 | reliability, observability | A caller's cancellation is classified as a hot-store outage (fail-open counted, journal path taken) | FIXED in #67 |
+| [F03](#f03) | P1 | observability | `metering_writer_seq_gap_seconds` is process-global under a per-shard label and is never cleared on shard release, so it pages forever | FIXED in #67 |
+| [F04](#f04) | P1 | correctness | With `PAYMENT_BUS=nats_jetstream`, entitlement evictions never reach `paymentd` (stale for the cache TTL) | FIXED in #67 |
+| [F05](#f05) | P1 | correctness, security | No length or charset bounds on `idem_key`, `rate_key`, subjects or attributes: a hot charge can become unbookable | FIXED in #67 |
+| [F06](#f06) | P2 | scalability | The first worker takes every shard; replicas don't divide them (the docs say they do) | FIXED in #67 |
+| [F07](#f07) | P2 | scalability | Each idle shard poll costs 4 Postgres statements and about 7 Redis commands (~4k + ~7k/s at 256 shards) | FIXED in #67 |
+| [F08](#f08) | P2 | correctness | Event dispatcher: a batch outlives its lease (duplicate sends), and completion is not fenced | FIXED in #67 |
+| [F09](#f09) | P2 | correctness | Billing inbox: `MarkProcessed`/`MarkFailed` are not fenced by the lease | FIXED in #67 |
+| [F10](#f10) | P2 | performance | `WHERE id::text = $1` cannot use the uuid primary key index | FIXED in #67 |
+| [F11](#f11) | P2 | observability | `metering_price_error_total` labels a caller-supplied `rate_key` (unbounded cardinality) | FIXED in #67 |
+| [F12](#f12) | P2 | reliability, security | gRPC: entitlement handlers have no panic recovery; no keepalive or stream limits | FIXED in #67 |
+| [F13](#f13) | P2 | reliability | Shutdown closes listeners at once (no readiness drain); no gRPC health service | FIXED in #67 |
+| [F14](#f14) | P2 | reliability | NATS dialled with defaults: gives up for good after about 2 minutes of outage, silently | FIXED in #67 |
+| [F15](#f15) | P2 | security | PayPal: any well-formed forgery costs an outbound API call, and a PayPal 429 parks the raw body | FIXED in #67 |
+| [F16](#f16) | P3 | reliability | Postgres session defaults: no `application_name`, no writer `lock_timeout`; PgBouncer constraints undocumented | FIXED in #67 |
+| [F17](#f17) | P3 | performance | The warn/blocked coalescer sweeps O(n) under a global lock once past 4096 live keys, with no hard cap | FIXED in #67 |
+| [F18](#f18) | P3 | performance, idiom | Hand-rolled REST router: linear scan plus a map allocation per candidate route per request | FIXED in #67 |
+| [F19](#f19) | P3 | idiom | Errors are matched by message text where typed helpers exist | FIXED in #67 |
+| [F20](#f20) | P3 | performance | Entitlement cache: one global epoch, so any eviction discards every concurrent load | FIXED in #67 |
+| [F21](#f21) | P3 | security | SSRF guard: Teredo and local-use NAT64 ranges are not refused | FIXED in #67 |
+| [F22](#f22) | P3 | observability, idiom | `http.Server.ErrorLog` unset; panic recovery swallows `http.ErrAbortHandler` | FIXED in #67 |
+| [F23](#f23) | P3 | operations | TLS certificates are loaded once; rotation needs a restart | FIXED in #67 |
+| [F24](#f24) | P3 | observability | No tracing, no request or trace id in logs; `ports.Metrics` has no context, so no exemplars | FIXED in #67 |
+| [F25](#f25) | P3 | maintainability | Cognitive-complexity hot spots worth splitting behind existing tests | NOT SPLIT (see entry) |
 
 Suggested order: F01+F02 together (they share code and F01 makes F02 frequent), then F03, F05, F04, F08, F09, F12,
 F13, F14, then the rest.
@@ -181,6 +181,8 @@ test: after `ReleaseShard(1)`, the gauge for shard 1 is 0.
 <a id="f04"></a>
 ### F04: Entitlement evictions never reach `paymentd` on the JetStream bus
 
+> **Fixed in #67.** Option (a), and wider than described: `paymentd` subscribes on Redis streams and publishes to both buses, so the webhook-received hint and the warnings the worker records cross too.
+
 **Where.** `paymentd` builds its bus from `PAYMENT_BUS` (`cmd/paymentd/serve.go:192`), and its entitlement cache
 subscribes to `<prefix>.entitlement.>` and `<prefix>.config.>` on that bus (`entitlement/app/invalidate.go:68`). Every
 publisher of those subjects runs in **`payment-worker`**, which always uses Redis streams (`cmd/payment-worker/serve.go:81`).
@@ -210,6 +212,8 @@ test in `cmd/internal/entitlements` showing that a message published on the Redi
 
 <a id="f05"></a>
 ### F05: Unbounded identifiers can make an accepted charge unbookable
+
+> **Fixed in #67.** `idem_key` and `source_key` are bounded at 512 bytes, not 255: an auto top-up's own key carries the realm, the scope kind and a scope id of up to 256 bytes. The red tests hold the bounds; the unbookable-charge path itself was not reproduced with a 4 KB key. A charge journalled before the upgrade with a longer identifier is refused at replay.
 
 **Where.** `metering/domain/event.go:37` (`Event.Validate`) checks that `idem_key`, `rate_key`, subject kinds and values
 are **non-empty** and nothing more. The same goes for grants, transfers and `AdmitRequest`. The REST body cap is 1 MiB
@@ -269,6 +273,8 @@ and together they own all.
 <a id="f07"></a>
 ### F07: Idle shard polling is expensive
 
+> **Fixed in #67.** The node's replication id is still compared on every drain. A slower cadence for it broke the consistency conformance suite, which holds that a rollback is noticed by the replication id before any sequence number shows it, and the suite was not loosened. An idle shard is asked less often because it backs off, not because that check is skipped. Measured with 32 idle shards: Redis 1037 to 210 commands/s, Postgres 506 to 20 transactions/s.
+
 **Where.** `metering/app/writer.go:80` (`drain`) runs on every loop of every owned shard (`runner.go:157`, every
 `PAYMENT_DRAIN_INTERVAL` = 250 ms when idle). Each call does:
 - `syncShard` → `Books.EnsureShard`: `INSERT … ON CONFLICT DO NOTHING` + `SELECT` (`shards.go:60`); then Redis
@@ -293,6 +299,8 @@ refresh period, not twice per call.
 <a id="f08"></a>
 ### F08: The event dispatcher's batch outlives its lease, and completion is not fenced
 
+> **Fixed in #67.** Only the failure is fenced. A delivery reported as made is kept from whichever claimant reports it, because the receiver has it. The per-endpoint concurrency cap was not added, so one dead endpoint can still occupy every sender.
+
 **Where.** `events/app/dispatcher.go:19-21` (`DefaultLease = 30s`, `DefaultBatch = 50`, `sendWorkers = 8`) and `Tick`
 (`dispatcher.go:79`). A send times out after 10 s (`httpsend.DefaultTimeout`). Completion is written by
 `events/adapters/driven/postgres/store.go:188-197` with `WHERE id::text = $1` only.
@@ -315,6 +323,8 @@ after its lease.
 
 <a id="f09"></a>
 ### F09: Billing inbox completion is not fenced by the lease
+
+> **Fixed in #67.** Only `MarkFailed` is fenced. `MarkProcessed` deliberately is not: the effects are durable and idempotent, so a success from a lapsed lease is true and is kept. No lease heartbeat was added.
 
 **Where.** `billing/adapters/driven/postgres/inbox.go:257` (`MarkProcessed`) and `:265` (`MarkFailed`) update by `id`
 alone. `Lease` (`:157`) enforces "never one customer's two events at once" only while leases are live.
@@ -361,6 +371,8 @@ This could not be run during the review: Docker Desktop's image store returned `
 
 <a id="f11"></a>
 ### F11: `metering_price_error_total` labels a caller-supplied value
+
+> **Fixed in #67.** The admit-denied counter's `limit` label was looked at and left unchanged.
 
 **Where.** `metering/app/record.go:86` labels `rate_key` with `e.RateKey` as sent. The label is part of the contract
 (`metering-ports.md`, the metrics table; `metering/ports/metrics.go`).
@@ -426,6 +438,8 @@ integration test that stops `natstest` for longer than the old window and sees t
 <a id="f15"></a>
 ### F15: PayPal verification can be used for amplification and storage growth
 
+> **Fixed in #67.** No de-duplication by `PAYPAL-TRANSMISSION-ID`: the header is not authenticated until the delivery is verified, so a forger could name a genuine one. PayPal documents no rule for the certificate URL; `https` on `paypal.com` is what its examples use, and it has not met a live account.
+
 **Where.** `billing/adapters/driven/paypal/webhook.go:31` (`VerifyWebhook`) refuses missing headers, an unparseable or
 out-of-tolerance timestamp and a body that isn't a single JSON value, which are all good. Anything that passes costs an
 outbound call to PayPal's verify API. A PayPal error such as a 429 is "unavailable", and `billing/app/ingress.go:219`
@@ -451,6 +465,8 @@ beyond the budget make at most budget calls, and park nothing beyond the cap.
 
 <a id="f16"></a>
 ### F16: Postgres session defaults
+
+> **Fixed in #67.** `production.md` also says what the recipe did not: `paymentd` uses `LISTEN`, which a transaction-mode pooler does not deliver. No pooler has been tried. A second cycle keeps a scope whose lock cannot be had from parking an intent as poison.
 
 `metering/adapters/driven/postgres/pool.go:13` sets only `MaxConnLifetime` and `HealthCheckPeriod`.
 - Set `RuntimeParams["application_name"]` (`paymentd`, `payment-worker`, `payment-migrate`) unless the DSN names one, so
@@ -486,6 +502,8 @@ after.
 <a id="f19"></a>
 ### F19: Typed error matching
 
+> **Fixed in #67.** One of these was a real defect: nats.go v1.54 returns `ErrMsgNotFound` ("message not found"), so every `Trim` of an emptied shard failed on JetStream.
+
 - Redis replies are matched by message text in several places with mixed `Contains`/`HasPrefix`
   (`redisstreams/intents.go:67,115,136,190`, `streamutil.go:58`, `bus.go:131,278`, `redis/errors.go:54`). go-redis
   exports `HasErrorPrefix` (`error.go:37` at v9.22.0). Use it from one helper.
@@ -505,6 +523,8 @@ synthetic eviction rate first.
 <a id="f21"></a>
 ### F21: SSRF guard gaps
 
+> **Fixed in #67.** The optional destination-port policy was not added.
+
 `events/guard.go:52` refuses the ranges that matter. Add Teredo `2001::/32`, which embeds an obfuscated IPv4 address, and
 local-use NAT64 `64:ff9b:1::/48` (RFC 8215), with cases in `guard_test.go`. Optionally, a destination-port policy
 (443 by default, configurable).
@@ -521,12 +541,16 @@ local-use NAT64 `64:ff9b:1::/48` (RFC 8215), with cases in `guard_test.go`. Opti
 <a id="f23"></a>
 ### F23: TLS certificate rotation
 
+> **Fixed in #67.** The files are re-read at most once a second on a handshake, not on `SIGHUP`.
+
 `cmd/paymentd/serve.go` (`serverTLS`) loads the key pair once. With short-lived certificates (cert-manager, SPIFFE),
 rotation needs a restart. Use `tls.Config.GetCertificate` backed by a reloader (on SIGHUP or a periodic mtime check). The
 client CA pool for mTLS needs the same treatment.
 
 <a id="f24"></a>
 ### F24: Tracing and correlation
+
+> **Fixed in #67.** `payment-worker` is not traced, and `ports.Metrics` still takes no context, so there are no exemplars. With tracing off (the default) log lines carry no request id.
 
 There is no distributed tracing and no request or trace id in log lines. `ports.Metrics` takes no context, so exemplars
 can't link a latency spike to a trace. Suggested shape, behind configuration and off by default: `otelhttp`/`otelgrpc` at
@@ -536,6 +560,8 @@ adds `trace_id`/`span_id` from the context. Keep the core free of tracing import
 
 <a id="f25"></a>
 ### F25: Complexity hot spots
+
+> **Not split in #67.** None of the functions below was changed while fixing F01–F24, and this entry says to split one only when a finding already touches it.
 
 Cognitive complexity ≥ 35 (gocognit): `paypal/webhook.go` `normalize` (62), `payment-worker/ticks.go` `handlers` (48),
 `metering/domain/limit.go` `Evaluate` (41), `payment-worker/adminops.go` `adminExecutors` (40), `billing/.../inbox.go`

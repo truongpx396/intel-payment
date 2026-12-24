@@ -178,6 +178,8 @@ CREATE TABLE payment_events (
 CREATE INDEX payment_events_work_idx ON payment_events (next_attempt_at)
     WHERE status IN ('received','failed','processing','unverifiable');
 CREATE INDEX payment_events_received_idx ON payment_events (received_at);
+-- How many unverified deliveries an account holds is asked before another is stored.
+CREATE INDEX payment_events_parked_idx ON payment_events (provider_account) WHERE status = 'unverifiable';
 -- A customer's events are leased one at a time: the lease asks who is being worked right now.
 CREATE INDEX payment_events_busy_idx ON payment_events (provider_account, (object->>'customer_id'))
     WHERE status = 'processing';

@@ -23,6 +23,44 @@ func TestMemoryInboxHonoursTheInboxContract(t *testing.T) {
 	})
 }
 
+// The inbox contract is shown to reject a store that parks without a bound.
+func TestInboxContractRejectsUnboundedParking(t *testing.T) {
+	t.Parallel()
+	var rejected []string
+	for _, c := range contracts.InboxCases() {
+		mk := func(_ testing.TB, clock *mcontracts.FakeClock, maxAttempts int) ports.Inbox {
+			in := contracts.NewMemInbox(clock, &contracts.CallLog{})
+			in.MaxAttempts, in.UnboundedParking = maxAttempts, true
+			return in
+		}
+		if failed, _ := contracts.Probe(30*time.Second, func(t testing.TB) { c.Run(t, mk) }); failed {
+			rejected = append(rejected, c.Name)
+		}
+	}
+	if !slices.Contains(rejected, contracts.CaseParkedBound) {
+		t.Fatalf("the contract PASSED a store that parks for ever (rejected only by %q)", rejected)
+	}
+}
+
+// The inbox contract is shown to reject a store that records a failure without asking whose lease it comes from.
+func TestInboxContractRejectsAnUnfencedFailure(t *testing.T) {
+	t.Parallel()
+	var rejected []string
+	for _, c := range contracts.InboxCases() {
+		mk := func(_ testing.TB, clock *mcontracts.FakeClock, maxAttempts int) ports.Inbox {
+			in := contracts.NewMemInbox(clock, &contracts.CallLog{})
+			in.MaxAttempts, in.UnfencedFailure = maxAttempts, true
+			return in
+		}
+		if failed, _ := contracts.Probe(30*time.Second, func(t testing.TB) { c.Run(t, mk) }); failed {
+			rejected = append(rejected, c.Name)
+		}
+	}
+	if !slices.Contains(rejected, contracts.CaseStaleLease) {
+		t.Fatalf("the contract PASSED a store that records any late failure (rejected only by %q)", rejected)
+	}
+}
+
 func TestMemoryPaymentsHonourThePaymentsContract(t *testing.T) {
 	t.Parallel()
 	contracts.PaymentsContract(t, func(testing.TB) ports.Payments { return contracts.NewMemPayments(&contracts.CallLog{}) })

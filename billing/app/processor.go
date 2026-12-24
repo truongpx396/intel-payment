@@ -199,7 +199,13 @@ func (p *Processor) process(ctx context.Context, le ports.LeasedEvent) error {
 func (p *Processor) fail(ctx context.Context, le ports.LeasedEvent, cause error) error {
 	label := string(le.Event.Provider)
 	p.d.Metrics.Count(ports.MetricWebhookFailed, 1, mports.Labels{"provider": label})
-	dead, err := p.d.Inbox.MarkFailed(ctx, le.ID, cause, p.d.Clock.Now().Add(p.d.Backoff(le.Attempts)))
+	dead, err := p.d.Inbox.MarkFailed(ctx, le.ID, le.Attempts, cause, p.d.Clock.Now().Add(p.d.Backoff(le.Attempts)))
+	if errors.Is(err, domain.ErrLeaseLost) {
+		p.d.Metrics.Count(ports.MetricWebhookLeaseLost, 1, mports.Labels{"provider": label})
+		p.d.Log.Warn("webhook event failed after its lease had lapsed and been taken over; the newer holder decides what becomes of it",
+			"provider", label, "event", le.Event.ProviderEventID, "attempt", le.Attempts, "lease_ttl", p.d.LeaseTTL, "error", cause.Error())
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("mark failed (%w): %w", cause, err)
 	}

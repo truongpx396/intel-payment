@@ -717,3 +717,41 @@ func TestConcurrentChecksAndAnnouncementsAreSafe(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// Somebody else's change must not cost this scope its entry: with many scopes changing every second, a load that any
+// announcement could void would hardly ever be kept.
+func TestALoadIsKeptWhenWhatChangedDuringItCouldNotHaveCoveredIt(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, *rig){
+		"another scope": func(t *testing.T, r *rig) {
+			r.announce(t, md.Scope{Realm: "t1", Kind: "org", ID: "o2"}, "subscription")
+		},
+		"another realm's configuration": func(t *testing.T, r *rig) { r.announceConfig(t, "other", "plan_entitlements") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, time.Hour)
+			r.watch(t)
+			r.store.lastEntered, r.store.lastGate = make(chan struct{}, 1), make(chan struct{})
+			done := make(chan struct{})
+			go func() { _, _ = r.e.Allowed(context.Background(), scope, "sso"); close(done) }()
+			select {
+			case <-r.store.lastEntered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the load never reached its last read")
+			}
+			change(t, r)
+			close(r.store.lastGate)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the load never returned")
+			}
+			before := r.reads()
+			r.allowed(t, scope, "sso")
+			if r.reads() != before {
+				t.Fatal("the load was thrown away, and read again, for a change that could not have covered it")
+			}
+		})
+	}
+}

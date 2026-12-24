@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/truongpx396/intel-payment/metering/domain"
@@ -27,6 +28,19 @@ func NewBooks(pool *pgxpool.Pool) *Books { return &Books{pool: pool} }
 // transaction locks use a different, single-key form, so the two can never collide.
 const swClass int32 = 0x494D5357
 
+// lockWait bounds every lock a booking waits for, its scope's and any row's. A booking holds its scope for one
+// short transaction, so waiting this long means something is stuck, and the writer is better told than kept.
+const lockWait = `SET LOCAL lock_timeout = '5s'`
+
+// busy marks a lock that was not had in time (SQLSTATE 55P03) as ports.ErrBooksBusy.
+func busy(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "55P03" {
+		return fmt.Errorf("%w: %w", ports.ErrBooksBusy, err)
+	}
+	return err
+}
+
 // InTx runs fn in one transaction holding the scope's advisory lock. The lock is what makes a
 // booking safe when two writers briefly overlap during a shard takeover: whichever takes the lock
 // second sees the first's committed watermark and idempotency rows.
@@ -37,14 +51,17 @@ func (b *Books) InTx(ctx context.Context, scope domain.Scope, fn func(ctx contex
 		return fmt.Errorf("postgres: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, scope.Tag()); err != nil {
-		return fmt.Errorf("postgres: scope lock: %w", err)
+	lock := &pgx.Batch{} // one round trip
+	lock.Queue(lockWait)
+	lock.Queue(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, scope.Tag())
+	if err := tx.SendBatch(ctx, lock).Close(); err != nil {
+		return busy(fmt.Errorf("postgres: scope lock: %w", err))
 	}
 	if err := fn(ctx, &bookTx{tx: tx, scope: scope}); err != nil {
-		return err
+		return busy(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("postgres: commit: %w", err)
+		return busy(fmt.Errorf("postgres: commit: %w", err))
 	}
 	return nil
 }

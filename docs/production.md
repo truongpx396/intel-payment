@@ -29,6 +29,9 @@ here because leaving it out would be worse.
   or sits behind a proxy that terminates it. Bearer tokens over plaintext on a reachable listener are accepted and **warned
   about at start** (`paymentd` logs the warning once and names the variables); that is a prompt, not a refusal, because a proxy
   that terminates TLS is the normal shape. Be sure the proxy is the only way in.
+- **A gRPC connection is aged out after 30 minutes** (15 idle), with a minute for the calls on it, so a balancer in front
+  spreads callers again after a rollout; a client reconnects by itself. A client may keep its connection alive with pings as
+  often as every 10 s, and one connection multiplexes 1024 calls. These are fixed, not settings.
 - **`PAYMENT_METRICS_ADDR` is its own listener and is never published.** `/metrics` carries no credential and names every realm
   and its traffic. `paymentd` refuses to start with the API on a reachable address and no `PAYMENT_METRICS_ADDR`; the metrics
   listener is plain HTTP, so keeping it off any public network is yours. In the compose stack it is `:9092` and is not in `ports:`
@@ -59,10 +62,18 @@ The request deadline is independent of these: with `PAYMENT_REQUEST_TIMEOUT` set
 `504 deadline_exceeded` at the deadline and the connection is released (**tried**, against a real Postgres, with a table lock
 held by the test).
 
+**Who is connected.** Every connection carries an `application_name` (`paymentd`, `payment-worker`, `payment-migrate`), so
+`pg_stat_activity` and a lock graph say whose it is; an `application_name` in the DSN, or `PGAPPNAME`, is kept instead. A booking
+that cannot get a lock within 5 s gives up and is retried (`the books are busy` in the worker's log): look for the holder in
+`pg_locks`.
+
 **A connection pooler.** The worker owns a shard by a Postgres *session* advisory lock, and so does the migrator; a pooler in
 transaction mode hands the connection to someone else between statements and the lock goes with it. If a pooler is used at all,
-`payment-worker` and `payment-migrate` must connect directly or through a pooler in **session mode**. Reasoned from how the
-locks are taken, not tried: no pooler has been put between this stack and Postgres.
+`payment-worker` and `payment-migrate` must connect directly or through a pooler in **session mode**. `paymentd` hears of a
+configuration change by `LISTEN`, which a transaction-mode pooler does not deliver: it too should use session mode, or a change
+takes up to five minutes (the cache's expiry) to be seen. Behind a transaction-mode pooler it also needs
+`default_query_exec_mode=exec` in the DSN, or PgBouncer 1.21 or later with `max_prepared_statements` set, because pgx caches
+prepared statements. All of this is reasoned from how the stack uses Postgres, not tried: no pooler has been put between them.
 
 **Backups.** A backup that has not been restored is not a backup ([operations.md](operations.md#backups-and-retention)).
 Nothing in this repository detaches or archives a ledger partition, so the ledger grows (569 bytes a row measured) until an

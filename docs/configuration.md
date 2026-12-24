@@ -44,8 +44,8 @@ Every variable maps 1:1 to a `Config` field. The last column is what happens if 
 
 | Variable | Default | Notes |
 |---|---|---|
-| `PAYMENT_BUS` | `redis_streams` | `redis_streams` \| `nats_jetstream`. Money intents live in the Redis outbox either way |
-| `PAYMENT_BUS_URL` | — | Required for JetStream |
+| `PAYMENT_BUS` | `redis_streams` | `redis_streams` \| `nats_jetstream`. `paymentd` only. Money intents live in the Redis outbox either way, and `paymentd` and `payment-worker` always talk to each other over Redis streams: with `nats_jetstream`, `paymentd` **also** publishes its announcements (`<prefix>.warn`, `<prefix>.blocked`, `<prefix>.webhook.received`) to JetStream. What `payment-worker` announces (`balance.low`, `payment.*`, `entitlement.*`) is on Redis only |
+| `PAYMENT_BUS_URL` | — | Required for JetStream. A server that cannot be reached at start stops the service; one lost later is retried every 2 s for as long as the process runs, each change logged and counted (`metering_bus_connection_events_total`). If the server closes the connection for good (refused credentials), `/readyz` answers not ready |
 | `PAYMENT_SUBJECT_PREFIX` | `billing` | Fit into a host's existing namespace |
 | `PAYMENT_BUS_RETENTION` | `168h` | Acked entries kept this long, then trimmed. Streams only |
 | `PAYMENT_BUS_MAX_LEN` | `1000000` | Per-stream cap. At the cap the hot function refuses with backpressure and `Record` defers to the journal — nothing is trimmed or dropped |
@@ -96,7 +96,8 @@ The worker reads every engine variable above, and these. It does not read the tr
 
 | Variable | Default | Notes |
 |---|---|---|
-| `PAYMENT_DRAIN_INTERVAL` | `250ms` | How long a shard with nothing to book waits before it looks again. A shard with work does not wait. Must be positive. Idle load is roughly `PAYMENT_SHARDS` shards × a few round trips per interval |
+| `PAYMENT_DRAIN_INTERVAL` | `250ms` | How long a shard with nothing to book waits before it first looks again. A shard with work does not wait. Must be positive |
+| `PAYMENT_DRAIN_IDLE_MAX_INTERVAL` | `2s` (or `PAYMENT_DRAIN_INTERVAL` if that is longer) | The wait doubles with each empty look, up to this, and starts over at work: the longest an entry written to an idle shard waits to be booked. Not below `PAYMENT_DRAIN_INTERVAL`. Idle load is roughly `PAYMENT_SHARDS` × a few Redis round trips per wait; a shard's record is re-read from Postgres every 5 s and its outbox measured every 15 s; the node's replication id is compared on every look |
 | `PAYMENT_OWNERSHIP_RETRY` | `2s` | How often shards it does not own are tried, and the locks it holds are checked. A stopped or dead worker's shards are taken over within about this long. Must be positive |
 | `PAYMENT_JOURNAL_REPLAY_INTERVAL` | `5s` | How often usage journalled during a hot-tier outage is replayed. Must be positive |
 | `PAYMENT_SHUTDOWN_TIMEOUT` | `30s` | How long a stop waits for the batch in hand. Must be positive |
@@ -105,7 +106,8 @@ The worker reads every engine variable above, and these. It does not read the tr
 `PAYMENT_BUS=nats_jetstream` is refused by the worker: it drains the Redis outbox. **A worker holds one PostgreSQL
 connection for every shard it owns** (a session advisory lock lives on its connection), so `PAYMENT_SHARDS` bounds
 its connection use — the pool is sized `PAYMENT_SHARDS` + 16 — and the server's `max_connections` must allow it (the
-compose stack sets 400 for the default 256). Replicas divide the shards, so each needs only its share.
+compose stack sets 400 for the default 256). Replicas divide the shards (at most `ceil(shards / running workers)` each),
+but a worker left on its own takes them all, so size for that.
 | `PAYMENT_TRANSFER_TRANSIT_ALARM` | `5m` | …and longer than this pages |
 
 ### Hot-path safety
@@ -133,6 +135,8 @@ Read by `paymentd` (the webhook door) and `payment-worker` (everything after it)
 
 | Variable | Default | Failure mode if wrong |
 |---|---|---|
+| `PAYMENT_PAYPAL_VERIFY_PER_SECOND` | `10` | PayPal verifies a delivery by being asked, and the webhook route is anyone's to post to: this is how many of one account's deliveries are sent to PayPal each second, with five seconds' worth at once, **in each process**. Past it a delivery is answered `503` and PayPal sends it again. 1 to 1000; raise it if `billing_webhook_refused_total{reason="throttled"}` rises on your own traffic |
+| `PAYMENT_WEBHOOK_MAX_PARKED` | `1000` | How many deliveries nobody could verify (PayPal unreachable) one account holds, waiting to be tried again. Past it a new one is answered `503` and the provider sends it again. At least 1 |
 | `PAYMENT_WEBHOOK_TOLERANCE` | `5m` | How far a signature's timestamp may be from **when the delivery arrived**. Positive, at most `1h`: nothing rejects every delivery, and a wider window makes a captured delivery replayable for that long. A parked delivery is judged as of its arrival, so an outage longer than this does not turn it into a replay |
 | `PAYMENT_WEBHOOK_TICK_INTERVAL` | `5s` | `payment-worker`: how often the webhook inbox is worked and parked deliveries are verified again. A customer who has paid waits at most this long for their credits. Positive, at most `1m` |
 
@@ -182,12 +186,15 @@ What a plan unlocks — keys, the plans' entitlements, the free tier, overrides 
 | `PAYMENT_SERVICE_AUTH` | `bearer` | `none` \| `mtls` \| `bearer`. **`none` is permitted only on loopback or a Unix socket** |
 | `PAYMENT_SERVICE_TOKENS` | — | bearer mode: `<caller-id>:<sha256-hex>:<realms>:<privileges>,…` — realms and privileges (`record`, `grant`, `admin`) each joined with `+`. The **digest** of the token, never the token: a plaintext token, a short or non-hex digest, a caller or a token listed twice, a wildcard realm or an unknown privilege stops the service at start-up. Empty accepts no caller |
 | `PAYMENT_SERVICE_CERTS` | — | mTLS mode: `<caller-id>:<certificate common name>:<realms>:<privileges>,…` — same rules. The listener verifies the chain against the private CA; this maps the verified leaf's subject to a caller |
-| `PAYMENT_TLS_CERT_FILE` / `PAYMENT_TLS_KEY_FILE` | — | PEM files. With both, REST and gRPC serve TLS; one without the other stops the service at start-up. Required by `mtls` |
+| `PAYMENT_TLS_CERT_FILE` / `PAYMENT_TLS_KEY_FILE` | — | PEM files. With both, REST and gRPC serve TLS; one without the other stops the service at start-up. Required by `mtls`. All three files are read again as connections arrive (at most once a second), so a rotated certificate or CA needs no restart; files that cannot be used leave the last good ones in service, with a warning |
 | `PAYMENT_TLS_CLIENT_CA_FILE` | — | `mtls` only: the private CA a caller's certificate must chain to. A certificate is requested of every caller and verified when offered, so a probe with none can still reach `/healthz` and `/readyz`; `/v1/*` then refuses the call as `401` |
 | `PAYMENT_LEGACY_429_FOR_LIMITS` | `false` | Restores `429` instead of `409` for spent windows, for a host mid-migration |
 | `PAYMENT_SHUTDOWN_TIMEOUT` | `30s` | How long a stop waits for the calls in flight. On `SIGTERM` both listeners stop taking new calls at once, then what was taken is answered (a `Record` settles or is journalled); past this bound the rest is cut, the exit code is 1, and the log says calls were in flight — their callers retry with the same `Idempotency-Key`, which is booked once. A stop can take up to one second longer than this: the entitlement cache's subscription is given that long to stop, then abandoned with a warning. Must be positive. Set it above the longest deploy-time call (`PAYMENT_RECORD_TIMEOUT` is the usual bound) and below the orchestrator's kill grace period |
+| `PAYMENT_SHUTDOWN_DELAY` | `0s` | How long `paymentd` goes on serving after `SIGTERM` before it closes its listeners, answering `503` on `/readyz` and `NOT_SERVING` on `grpc.health.v1` for the whole of it. A balancer or a Kubernetes Service learns of a stop seconds after the process does, and new calls in that window are refused without it; about `5s` suits those. `0s` closes at once. Not negative. The kill grace period must cover this **and** `PAYMENT_SHUTDOWN_TIMEOUT` |
 | `PAYMENT_REQUEST_TIMEOUT` | `25s` | `paymentd`: the deadline every request's context is given, on every route (`/v1`, the webhook door, the platform). A route that waits on Postgres holds one of a few pooled connections until it is cancelled, and net/http's write timeout closes the connection without cancelling the query, so without it a stalled query outlives the caller and keeps its connection. A request that passes it is answered `504 deadline_exceeded`. Positive and **shorter than 30s**, the time the server allows itself to write a response in (a longer one is refused at start, naming the variable). The hot path has its own deadlines (`PAYMENT_ADMIT_TIMEOUT`, `PAYMENT_RECORD_TIMEOUT`) |
 | `PAYMENT_LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error`. Logs are JSON on stderr; `listening` reports the address each transport bound |
+| `PAYMENT_OTLP_ENDPOINT` | — | An OTLP/HTTP collector (`http://collector:4318`; `/v1/traces` is added when the URL has no path). Empty is no tracing. With it, `paymentd` gives each REST route, webhook and gRPC call a server span, joins the caller's trace (`traceparent`; a webhook starts its own), adds a span for each Redis command and Postgres statement made inside a call (never a key or a value), and puts `trace_id` and `span_id` on the lines it logs while handling one. Credentials go in `OTEL_EXPORTER_OTLP_HEADERS`, not the URL. `payment-worker` is not traced |
+| `PAYMENT_TRACE_SAMPLE_RATIO` | `1` | The share of the traces that start at `paymentd` that are kept, above 0 and at most 1. A caller's own sampling decision is honoured |
 
 An address is `host:port`, or `unix:/path` for a unix socket. `paymentd` reads all of this at start, checks the
 whole of it before it dials anything, and stops with exit code 2 naming **every** variable that is wrong (never

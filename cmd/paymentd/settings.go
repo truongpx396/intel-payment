@@ -21,6 +21,7 @@ type settings struct {
 	Selling  envcfg.Selling
 	// Entitlements is the entitlement cache's TTL and this replica's name for the bus group that keeps it current.
 	Entitlements envcfg.Entitlements
+	Tracing      envcfg.Tracing
 
 	Bus          string // redis_streams | nats_jetstream
 	BusURL       string
@@ -38,6 +39,9 @@ type settings struct {
 	Legacy429       bool
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration // how long a stop waits for the calls in flight
+	// ShutdownDelay is how long a stop goes on serving after it has said it is not ready (PAYMENT_SHUTDOWN_DELAY), for a
+	// balancer that hears of the stop later than the process does.
+	ShutdownDelay time.Duration
 	// RequestTimeout is the deadline every request carries (PAYMENT_REQUEST_TIMEOUT), so a query that stalls cannot hold a
 	// pooled connection for ever.
 	RequestTimeout time.Duration
@@ -67,11 +71,13 @@ func parseSettings(getenv func(string) string) (settings, error) {
 	s.Payments = r.Payments()
 	s.Selling = r.Selling()
 	s.Entitlements = r.Entitlements()
+	s.Tracing = r.Tracing()
 
 	s.HTTPAddr, s.GRPCAddr = r.StrOr("PAYMENT_HTTP_ADDR", ":8080"), r.StrOr("PAYMENT_GRPC_ADDR", ":9090")
 	r.Bool("PAYMENT_LEGACY_429_FOR_LIMITS", &s.Legacy429)
 	s.ShutdownTimeout = 30 * time.Second
 	r.PositiveDuration("PAYMENT_SHUTDOWN_TIMEOUT", &s.ShutdownTimeout, "a stop that waits for nothing drops the calls in flight")
+	r.Duration("PAYMENT_SHUTDOWN_DELAY", &s.ShutdownDelay)
 	s.LogLevel = r.LogLevel()
 	s.RequestTimeout = defaultRequestTimeout
 	r.PositiveDuration("PAYMENT_REQUEST_TIMEOUT", &s.RequestTimeout, "a request with no time to run is refused before it starts")

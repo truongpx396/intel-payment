@@ -46,7 +46,7 @@ const (
 	WebhookIDB   = "WH-FIXTUREB0000000"
 	signingKey   = "the-fake-paypals-private-signing-key"
 	// CertURL is where the certificate of every fixture delivery is said to be.
-	CertURL = "https://api.paypal.test/v1/notifications/certs/CERT-FIXTURE"
+	CertURL = "https://api.paypal.com/v1/notifications/certs/CERT-FIXTURE"
 	// ExpiresIn is how long a token the fake issues lives, in seconds.
 	ExpiresIn = 32400
 )

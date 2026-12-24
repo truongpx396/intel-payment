@@ -94,7 +94,7 @@ func (e *Entitler) resolve(ctx context.Context, s md.Scope) (*resolution, error)
 	e.lookup("miss")
 	// One read for everyone who asks while it is in flight, made on its own deadline: the caller that started it may give up.
 	ch := e.loads.DoChan(tag, func() (any, error) {
-		gen := e.cache.generation()
+		gen := e.cache.generation(tag, s.Realm)
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.d.LoadTimeout)
 		defer cancel()
 		r, err := e.load(lctx, s)

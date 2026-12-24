@@ -57,6 +57,10 @@ type Config struct {
 	// table's own are — a webhook route carries no authentication, a /v1 route always does, nothing is declared
 	// twice — and a table they spoil is refused at start.
 	Extra []Route
+
+	// Instrument, if set, wraps each route's handler from the outside, authentication included: a tracer's server span.
+	// A panic is still the registry's to handle.
+	Instrument func(Route, http.Handler) http.Handler
 }
 
 func (c Config) validate() error {
@@ -79,7 +83,7 @@ func New(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reg.Handler(Options{Auth: cfg.Auth, Logger: cfg.Logger, MaxBodyBytes: cfg.MaxBodyBytes, RequestTimeout: cfg.RequestTimeout})
+	return reg.Handler(Options{Auth: cfg.Auth, Logger: cfg.Logger, MaxBodyBytes: cfg.MaxBodyBytes, RequestTimeout: cfg.RequestTimeout, Instrument: cfg.Instrument})
 }
 
 // BuildRegistry is the production route table, for the checks that read it as data.

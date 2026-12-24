@@ -18,6 +18,7 @@ type Proxy struct {
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
 	cut   bool
+	stall chan struct{} // non-nil while stalled; closed to release what is held
 	wg    sync.WaitGroup
 }
 
@@ -70,12 +71,14 @@ func (p *Proxy) pipe(client net.Conn) {
 	p.conns[up] = struct{}{}
 	p.mu.Unlock()
 	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
+	go func() {
+		_, _ = io.Copy(up, client)
 		done <- struct{}{}
-	}
-	go cp(up, client)
-	go cp(client, up)
+	}()
+	go func() {
+		_, _ = io.Copy(stallable{p, client}, up)
+		done <- struct{}{}
+	}()
 	<-done
 	p.drop(client)
 	p.drop(up)
@@ -89,10 +92,47 @@ func (p *Proxy) drop(c net.Conn) {
 	_ = c.Close()
 }
 
+// stallable holds back what the server answers while the proxy is stalled.
+type stallable struct {
+	p *Proxy
+	w io.Writer
+}
+
+func (s stallable) Write(b []byte) (int, error) {
+	s.p.mu.Lock()
+	held := s.p.stall
+	s.p.mu.Unlock()
+	if held != nil {
+		<-held
+	}
+	return s.w.Write(b)
+}
+
+// Stall keeps every connection open and stops delivering the server's replies: a black-holed network, a
+// primary stuck in a long script, a failover that never completes. Unlike Cut nothing fails fast, so only
+// the client's own deadline ends a call. New connections are accepted and stall the same way. Restore
+// releases what was held.
+func (p *Proxy) Stall() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stall == nil {
+		p.stall = make(chan struct{})
+	}
+}
+
+// release lets held replies through. The caller holds mu.
+func (p *Proxy) release() {
+	if p.stall != nil {
+		close(p.stall)
+		p.stall = nil
+	}
+}
+
 // Cut drops every open connection and refuses new ones, as an outage does.
 func (p *Proxy) Cut() {
 	p.mu.Lock()
 	p.cut = true
+	p.release()
 	open := make([]net.Conn, 0, len(p.conns))
 	for c := range p.conns {
 		open = append(open, c)
@@ -118,10 +158,11 @@ func (p *Proxy) Retarget(target string) {
 	}
 }
 
-// Restore accepts connections again.
+// Restore accepts connections again and ends a stall.
 func (p *Proxy) Restore() {
 	p.mu.Lock()
 	p.cut = false
+	p.release()
 	p.mu.Unlock()
 }
 

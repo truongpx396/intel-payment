@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/truongpx396/intel-payment/events"
@@ -142,7 +142,7 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration, l
 		UPDATE event_deliveries d SET next_attempt_at = $2
 		FROM due, outbound_events e, event_endpoints ep
 		WHERE d.id = due.id AND e.id = d.event_id AND ep.id = d.endpoint_id
-		RETURNING d.id::text, d.attempts, d.created_at,
+		RETURNING d.id::text, d.attempts, d.created_at, d.next_attempt_at,
 		          `+eventColumns+`, ep.id::text, ep.realm, ep.url, ep.secret_ref, ep.event_types, ep.active`,
 		now, now.Add(lease), max(limit, 1))
 	if err != nil {
@@ -152,7 +152,7 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration, l
 	var out []events.Due
 	for rows.Next() {
 		var d events.Due
-		if err := rows.Scan(&d.DeliveryID, &d.Attempts, &d.CreatedAt,
+		if err := rows.Scan(&d.DeliveryID, &d.Attempts, &d.CreatedAt, &d.LeasedUntil,
 			&d.Event.ID, &d.Event.Realm, &d.Event.Type, &d.Event.ScopeKind, &d.Event.ScopeID, &d.Event.Data, &d.Event.CreatedAt,
 			&d.Endpoint.ID, &d.Endpoint.Realm, &d.Endpoint.URL, &d.Endpoint.SecretRef, &d.Endpoint.Types, &d.Endpoint.Active); err != nil {
 			return nil, fmt.Errorf("postgres: scan delivery: %w", err)
@@ -162,39 +162,54 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration, l
 	return out, rows.Err()
 }
 
-// invalidID is a text that is not a UUID: a delivery that cannot exist.
-func invalidID(err error) bool {
-	var pe *pgconn.PgError
-	return errors.As(err, &pe) && pe.Code == "22P02"
-}
-
 func notFound(id string) error { return fmt.Errorf("%w: delivery %s", events.ErrNotFound, id) }
 
-func (s *Store) settle(ctx context.Context, id, sql string, args ...any) error {
-	tag, err := s.pool.Exec(ctx, sql, append([]any{id}, args...)...)
-	switch {
-	case invalidID(err):
-		return notFound(id)
-	case err != nil:
-		return fmt.Errorf("postgres: settle delivery: %w", err)
-	case tag.RowsAffected() == 0:
+// uuidOf is id as a uuid, so that a statement compares the column itself and can use its index. ok is false for an id
+// that is not one, which names no row.
+func uuidOf(id string) (pgtype.UUID, bool) {
+	var u pgtype.UUID
+	err := u.Scan(id)
+	return u, err == nil
+}
+
+// settle runs a completion's update. One that matches no row is told apart: there is no such delivery, or
+// the row was not in a state for it, which is otherwise (nil for a completion that is a repeat).
+func (s *Store) settle(ctx context.Context, id string, otherwise error, sql string, args ...any) error {
+	key, ok := uuidOf(id)
+	if !ok {
 		return notFound(id)
 	}
-	return nil
+	tag, err := s.pool.Exec(ctx, sql, append([]any{key}, args...)...)
+	switch {
+	case err != nil:
+		return fmt.Errorf("postgres: settle delivery: %w", err)
+	case tag.RowsAffected() > 0:
+		return nil
+	}
+	var there bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM event_deliveries WHERE id = $1)`, key).Scan(&there); err != nil {
+		return fmt.Errorf("postgres: read delivery: %w", err)
+	}
+	if !there {
+		return notFound(id)
+	}
+	return otherwise
 }
 
 func (s *Store) Delivered(ctx context.Context, id string, status int, at time.Time) error {
-	return s.settle(ctx, id, `
+	return s.settle(ctx, id, nil, `
 		UPDATE event_deliveries SET status = 'delivered', attempts = attempts + 1, last_status = $2, last_error = NULL, delivered_at = $3
-		WHERE id::text = $1`, status, at)
+		WHERE id = $1 AND status <> 'delivered'`, status, at)
 }
 
-func (s *Store) Failed(ctx context.Context, id string, f events.Failure) error {
-	return s.settle(ctx, id, `
+// Failed is fenced by the claim's lease: the row must still be pending and still carry the next_attempt_at
+// that claim wrote. A later claim, or any completion, moves one or the other.
+func (s *Store) Failed(ctx context.Context, id string, leasedUntil time.Time, f events.Failure) error {
+	return s.settle(ctx, id, fmt.Errorf("%w: delivery %s", events.ErrLeaseLost, id), `
 		UPDATE event_deliveries SET attempts = attempts + 1, last_status = NULLIF($2, 0), last_error = $3,
 		       status = CASE WHEN $5 THEN 'dead' ELSE 'pending' END,
 		       next_attempt_at = CASE WHEN $5 THEN next_attempt_at ELSE $4 END
-		WHERE id::text = $1`, f.Status, f.Err, f.Next, f.Dead)
+		WHERE id = $1 AND status = 'pending' AND next_attempt_at = $6`, f.Status, f.Err, f.Next, f.Dead, leasedUntil)
 }
 
 func (s *Store) ExpireStale(ctx context.Context, now time.Time) ([]events.Ended, error) {
@@ -221,17 +236,19 @@ func (s *Store) ExpireStale(ctx context.Context, now time.Time) ([]events.Ended,
 }
 
 func (s *Store) Redeliver(ctx context.Context, id string, at time.Time) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE event_deliveries SET status = 'pending', next_attempt_at = $2 WHERE id::text = $1 AND status = 'dead'`, id, at)
-	switch {
-	case invalidID(err):
+	key, ok := uuidOf(id)
+	if !ok {
 		return notFound(id)
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE event_deliveries SET status = 'pending', next_attempt_at = $2 WHERE id = $1 AND status = 'dead'`, key, at)
+	switch {
 	case err != nil:
 		return fmt.Errorf("postgres: re-drive delivery: %w", err)
 	case tag.RowsAffected() == 1:
 		return nil
 	}
 	var status string
-	switch err := s.pool.QueryRow(ctx, `SELECT status FROM event_deliveries WHERE id::text = $1`, id).Scan(&status); {
+	switch err := s.pool.QueryRow(ctx, `SELECT status FROM event_deliveries WHERE id = $1`, key).Scan(&status); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return notFound(id)
 	case err != nil:

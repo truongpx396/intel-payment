@@ -17,7 +17,8 @@ var ErrForbiddenAddress = errors.New("events: destination address is not allowed
 // Refused reports whether a webhook may not be sent to addr, and why. It refuses what net/netip calls private, loopback, link-local,
 // unspecified or multicast — after unwrapping an IPv4-mapped address, which would otherwise carry 127.0.0.1 past a check made on the
 // IPv6 form — and the ranges a host should never be a webhook target for: the "this network" block, carrier-grade NAT, the
-// documentation and benchmarking ranges, the reserved class, and the IPv6 forms that embed an IPv4 address (NAT64, 6to4).
+// documentation and benchmarking ranges, the reserved class, Teredo and local-use NAT64, and the IPv6 forms that embed an IPv4 address
+// (NAT64, 6to4), judged by the address they carry.
 func Refused(addr netip.Addr) error {
 	if !addr.IsValid() {
 		return fmt.Errorf("%w: not an address", ErrForbiddenAddress)
@@ -52,6 +53,9 @@ func Refused(addr netip.Addr) error {
 var reserved = mustPrefixes(
 	"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
 	"255.255.255.255/32", "2001:db8::/32", "100::/64", "::/96",
+	// Teredo carries a server's IPv4 address and an obfuscated client's; local-use NAT64 (RFC 8215) is translated to whatever
+	// the local network's translator makes of it. Neither is a public destination.
+	"2001::/32", "64:ff9b:1::/48",
 )
 
 func mustPrefixes(ss ...string) []netip.Prefix {

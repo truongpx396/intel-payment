@@ -121,6 +121,41 @@ type AdmitRequest struct {
 	MaxCost Credits
 }
 
+// Validate checks what a caller sent: the budget is not negative, and every name is within its limit (a
+// limit's name keys its counter and labels the denial metric). The limits themselves are checked where
+// they are merged with the realm's.
+func (r AdmitRequest) Validate() error {
+	if r.MaxCost < 0 {
+		return fmt.Errorf("%w: max_cost must be >= 0", ErrInvalid)
+	}
+	if err := checkText("resource", r.Resource, MaxResourceBytes); err != nil {
+		return err
+	}
+	if err := r.Subjects.Validate(); err != nil {
+		return err
+	}
+	if len(r.Limits) > MaxAdmitLimits {
+		return fmt.Errorf("%w: at most %d limits", ErrInvalid, MaxAdmitLimits)
+	}
+	for _, l := range r.Limits {
+		for _, f := range []struct {
+			name, value string
+			limit       int
+		}{
+			{"limit name", l.Name, MaxLimitNameBytes},
+			{"limit unit", string(l.Unit), MaxUnitBytes},
+			{"limit subject", l.Subject, MaxSubjectKindBytes},
+			{"limit resource", l.Resource, MaxResourceBytes},
+			{"limit deny_code", l.DenyCode, MaxLimitNameBytes},
+		} {
+			if err := checkText(f.name, f.value, f.limit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Admission is the gate decision. Allowed=false blocks BEFORE any expensive work.
 type Admission struct {
 	Allowed  bool

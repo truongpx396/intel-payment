@@ -86,7 +86,7 @@ func (d *Drift) RecentRuns(ctx context.Context, q ports.DriftQuery) ([]ports.Dri
 			       row_number() OVER (PARTITION BY f.run_id ORDER BY (f.outcome = 'regression') DESC, abs(f.drift) DESC NULLS LAST, f.id) AS rn,
 			       count(*) OVER (PARTITION BY f.run_id) AS total
 			FROM reconcile_findings f
-			WHERE f.run_id::text = ANY($1::text[]) AND f.realm = $2
+			WHERE f.run_id = ANY($1::uuid[]) AND f.realm = $2
 		) t
 		WHERE rn <= $3
 		ORDER BY run_id, rn`, ids, q.Realm, ports.MaxDriftFindings)

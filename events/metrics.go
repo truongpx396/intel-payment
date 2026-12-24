@@ -5,7 +5,7 @@ import "github.com/truongpx396/intel-payment/metering/ports"
 // The metrics of outbound delivery. Like the engine's, the names are part of the contract: a host writes alerts against them.
 const (
 	MetricRecorded       = "events_recorded_total"        // counter (type)
-	MetricDelivery       = "events_delivery_total"        // counter (outcome: delivered|retry|dead)
+	MetricDelivery       = "events_delivery_total"        // counter (outcome: delivered|retry|dead|lease_lost)
 	MetricDeliveryFailed = "events_delivery_failed_total" // counter (realm, endpoint)
 	MetricDeadDeliveries = "events_dead_deliveries"       // gauge (realm)
 	MetricDeliveryLag    = "events_delivery_lag_seconds"  // histogram: from the event to its first 2xx

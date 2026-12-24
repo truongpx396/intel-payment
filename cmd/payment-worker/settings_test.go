@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func TestTheWorkersDefaultsAreTheDocumentedOnes(t *testing.T) {
 	if want := (metering.Config{BalanceRedisURL: redisWithSecret, LedgerDSN: dsnWithSecret}).WithDefaults(); s.Engine != want {
 		t.Errorf("the engine config is not the documented defaults:\n got %+v\nwant %+v", s.Engine, want)
 	}
-	if s.DrainInterval != 250*time.Millisecond || s.OwnershipRetry != 2*time.Second || s.TransferRedrive != 30*time.Second ||
+	if s.DrainInterval != 250*time.Millisecond || s.DrainIdleMax != 2*time.Second || s.OwnershipRetry != 2*time.Second || s.TransferRedrive != 30*time.Second ||
 		s.JournalReplayInterval != 5*time.Second || s.ShutdownTimeout != 30*time.Second || s.OpsAddr != ":9091" {
 		t.Errorf("worker defaults = %+v", s)
 	}
@@ -155,7 +156,7 @@ func TestThePaymentSettingsOfTheWorkerAreReadAndChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := envcfg.Payments{WebhookTolerance: 5 * time.Minute, DunningGrace: 7 * 24 * time.Hour, WebhookTick: 5 * time.Second, EventRetention: 90 * 24 * time.Hour,
-		Underpayment: billing.UnderpaymentHoldZero}
+		Underpayment: billing.UnderpaymentHoldZero, PayPalVerifyPerSecond: 10, MaxParked: 1000}
 	if s.Payments != want {
 		t.Errorf("payment defaults %+v, want %+v", s.Payments, want)
 	}
@@ -164,7 +165,7 @@ func TestThePaymentSettingsOfTheWorkerAreReadAndChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := (envcfg.Payments{WebhookTolerance: 2 * time.Minute, DunningGrace: 3 * 24 * time.Hour, WebhookTick: time.Second, EventRetention: 30 * 24 * time.Hour,
-		Underpayment: billing.UnderpaymentHoldZero}); s.Payments != want {
+		Underpayment: billing.UnderpaymentHoldZero, PayPalVerifyPerSecond: 10, MaxParked: 1000}); s.Payments != want {
 		t.Errorf("payment settings %+v, want %+v", s.Payments, want)
 	}
 	for name, bad := range map[string]string{
@@ -189,5 +190,37 @@ func TestTheWorkerReadsTheUnderpaymentPolicyItAppliesAndRefusesAnUnknownOne(t *t
 	}
 	if _, err := parseSettings(getenv(with("PAYMENT_UNDERPAYMENT_POLICY", "hold-all"))); err == nil || !strings.Contains(err.Error(), "PAYMENT_UNDERPAYMENT_POLICY") {
 		t.Errorf("an unknown policy was accepted, or its error does not name the variable: %v", err)
+	}
+}
+
+// An idle shard is looked at less often, up to a longest wait that cannot be shorter than the shortest.
+func TestAnUnusableIdleDrainIntervalStopsTheWorkerNamingIt(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"0", "-1s", "often", "100ms"} { // the last is shorter than PAYMENT_DRAIN_INTERVAL
+		if _, err := parseSettings(getenv(with("PAYMENT_DRAIN_IDLE_MAX_INTERVAL", v))); err == nil || !strings.Contains(err.Error(), "PAYMENT_DRAIN_IDLE_MAX_INTERVAL") {
+			t.Errorf("%q: %v, want a refusal naming the variable", v, err)
+		}
+	}
+}
+
+// The wait after an empty look doubles up to its longest, and work starts it over. A drain interval set above the
+// default longest wait raises the longest with it.
+func TestAnIdleShardWaitsLongerAndWorkStartsItOver(t *testing.T) {
+	t.Parallel()
+	const short, long = 250 * time.Millisecond, 2 * time.Second
+	wait, seen := short, []time.Duration{}
+	for range 5 {
+		wait = idleWait(wait, short, long, 0)
+		seen = append(seen, wait)
+	}
+	if want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second, 2 * time.Second}; !slices.Equal(seen, want) {
+		t.Fatalf("waits %v, want %v", seen, want)
+	}
+	if got := idleWait(long, short, long, 3); got != short {
+		t.Fatalf("after work the wait is %v, want %v", got, short)
+	}
+	s, err := parseSettings(getenv(with("PAYMENT_DRAIN_INTERVAL", "5s")))
+	if err != nil || s.DrainIdleMax != 5*time.Second {
+		t.Fatalf("a drain interval of 5s: longest wait %v, %v", s.DrainIdleMax, err)
 	}
 }

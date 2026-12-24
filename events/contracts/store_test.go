@@ -48,6 +48,7 @@ func TestStoreContractRejectsEveryBrokenStoreByName(t *testing.T) {
 		{"leaves a delivery pending past the window", func(d *contracts.Defects) { d.ExpireNothing = true }, []string{contracts.CaseExpireStale}},
 		{"purges an event something is still owed for", func(d *contracts.Defects) { d.PurgeEverything = true }, []string{contracts.CasePurge}},
 		{"never purges", func(d *contracts.Defects) { d.PurgeNothing = true }, []string{contracts.CasePurge}},
+		{"takes a failure from a replaced claim", func(d *contracts.Defects) { d.UnfencedFailure = true }, []string{contracts.CaseStaleClaim}},
 		{"does not keep an event's data", func(d *contracts.Defects) { d.DropData = true }, []string{contracts.CaseKeepsWhatItGot, contracts.CaseDueIsComplete}},
 	}
 	for _, b := range broken {

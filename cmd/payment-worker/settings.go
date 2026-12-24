@@ -19,7 +19,8 @@ type settings struct {
 
 	BusRetention time.Duration // PAYMENT_BUS_RETENTION: how long acknowledged history is kept before a trim tick may remove it
 
-	DrainInterval         time.Duration // how long a shard with nothing to book waits before it looks again
+	DrainInterval         time.Duration // how long a shard with nothing to book waits before it looks again, at first
+	DrainIdleMax          time.Duration // the longest it comes to wait while there is still nothing
 	OwnershipRetry        time.Duration // how often unowned shards are tried, and held ones checked
 	TransferRedrive       time.Duration // a transfer in transit longer than this is re-driven
 	JournalReplayInterval time.Duration // how often journalled usage is replayed
@@ -45,6 +46,11 @@ func parseSettings(getenv func(string) string) (settings, error) {
 		JournalReplayInterval: 5 * time.Second, ShutdownTimeout: 30 * time.Second,
 	}
 	r.PositiveDuration("PAYMENT_DRAIN_INTERVAL", &s.DrainInterval, "a worker that never waits spins on an idle shard")
+	s.DrainIdleMax = max(2*time.Second, s.DrainInterval)
+	r.PositiveDuration("PAYMENT_DRAIN_IDLE_MAX_INTERVAL", &s.DrainIdleMax, "a worker that never waits spins on an idle shard")
+	if s.DrainIdleMax < s.DrainInterval {
+		r.Fail("PAYMENT_DRAIN_IDLE_MAX_INTERVAL", "cannot be shorter than PAYMENT_DRAIN_INTERVAL, the wait it grows from")
+	}
 	r.PositiveDuration("PAYMENT_OWNERSHIP_RETRY", &s.OwnershipRetry, "a worker that never waits hammers the database for shards it cannot have")
 	r.PositiveDuration("PAYMENT_TRANSFER_REDRIVE", &s.TransferRedrive, "a transfer in transit would be re-driven the instant it started")
 	r.PositiveDuration("PAYMENT_JOURNAL_REPLAY_INTERVAL", &s.JournalReplayInterval, "journalled usage would be replayed in a tight loop")

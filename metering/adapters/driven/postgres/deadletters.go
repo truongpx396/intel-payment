@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/truongpx396/intel-payment/metering/domain"
@@ -41,10 +41,12 @@ func scanDeadLetter(row pgx.Row) (ports.DeadLetter, error) {
 	return l, err
 }
 
-// invalidID is a path segment that is not a UUID: a letter that cannot exist.
-func invalidID(err error) bool {
-	var pe *pgconn.PgError
-	return errors.As(err, &pe) && pe.Code == "22P02"
+// uuidOf is id as a uuid, so that a statement compares the column itself and can use its index. ok is false for an id
+// that is not one, which names no row.
+func uuidOf(id string) (pgtype.UUID, bool) {
+	var u pgtype.UUID
+	err := u.Scan(id)
+	return u, err == nil
 }
 
 func notFound(id string) error { return fmt.Errorf("%w: dead letter %s", domain.ErrNotFound, id) }
@@ -80,9 +82,13 @@ func nonNilBytes(b []byte) []byte {
 }
 
 func (d *DeadLetters) Get(ctx context.Context, id string) (ports.DeadLetter, error) {
-	l, err := scanDeadLetter(d.pool.QueryRow(ctx, `SELECT `+deadLetterColumns+` FROM dead_letters WHERE id::text = $1`, id))
+	key, ok := uuidOf(id)
+	if !ok {
+		return ports.DeadLetter{}, notFound(id)
+	}
+	l, err := scanDeadLetter(d.pool.QueryRow(ctx, `SELECT `+deadLetterColumns+` FROM dead_letters WHERE id = $1`, key))
 	switch {
-	case errors.Is(err, pgx.ErrNoRows) || invalidID(err):
+	case errors.Is(err, pgx.ErrNoRows):
 		return ports.DeadLetter{}, notFound(id)
 	case err != nil:
 		return ports.DeadLetter{}, fmt.Errorf("postgres: read dead letter: %w", err)
@@ -91,11 +97,15 @@ func (d *DeadLetters) Get(ctx context.Context, id string) (ports.DeadLetter, err
 }
 
 func (d *DeadLetters) ClaimReplay(ctx context.Context, id string, lease time.Duration) (ports.DeadLetter, bool, error) {
+	key, ok := uuidOf(id)
+	if !ok {
+		return ports.DeadLetter{}, false, notFound(id)
+	}
 	now := d.clock.Now()
 	l, err := scanDeadLetter(d.pool.QueryRow(ctx, `
 		UPDATE dead_letters SET replay_claimed_until = $2
-		WHERE id::text = $1 AND replayed_at IS NULL AND (replay_claimed_until IS NULL OR replay_claimed_until <= $3)
-		RETURNING `+deadLetterColumns, id, now.Add(lease), now))
+		WHERE id = $1 AND replayed_at IS NULL AND (replay_claimed_until IS NULL OR replay_claimed_until <= $3)
+		RETURNING `+deadLetterColumns, key, now.Add(lease), now))
 	switch {
 	case err == nil:
 		return l, true, nil
@@ -107,9 +117,13 @@ func (d *DeadLetters) ClaimReplay(ctx context.Context, id string, lease time.Dur
 }
 
 func (d *DeadLetters) FinishReplay(ctx context.Context, id string) error {
+	key, ok := uuidOf(id)
+	if !ok {
+		return notFound(id)
+	}
 	tag, err := d.pool.Exec(ctx, `
-		UPDATE dead_letters SET replayed_at = COALESCE(replayed_at, $2), replay_claimed_until = NULL WHERE id::text = $1`,
-		id, d.clock.Now())
+		UPDATE dead_letters SET replayed_at = COALESCE(replayed_at, $2), replay_claimed_until = NULL WHERE id = $1`,
+		key, d.clock.Now())
 	if err != nil {
 		return fmt.Errorf("postgres: finish dead letter replay: %w", err)
 	}
@@ -120,7 +134,11 @@ func (d *DeadLetters) FinishReplay(ctx context.Context, id string) error {
 }
 
 func (d *DeadLetters) ReleaseReplay(ctx context.Context, id string) error {
-	tag, err := d.pool.Exec(ctx, `UPDATE dead_letters SET replay_claimed_until = NULL WHERE id::text = $1 AND replayed_at IS NULL`, id)
+	key, ok := uuidOf(id)
+	if !ok {
+		return notFound(id)
+	}
+	tag, err := d.pool.Exec(ctx, `UPDATE dead_letters SET replay_claimed_until = NULL WHERE id = $1 AND replayed_at IS NULL`, key)
 	if err != nil {
 		return fmt.Errorf("postgres: release dead letter claim: %w", err)
 	}

@@ -41,6 +41,7 @@ const (
 	MetricAdminWaiting     = "metering_admin_operations_waiting"             // gauge: requests nobody has in hand
 	MetricAdminOldestWait  = "metering_admin_operations_oldest_wait_seconds" // gauge: how long the longest-waiting has waited
 	MetricTick             = "metering_tick_total"                           // counter (tick, outcome)
+	MetricBusConnection    = "metering_bus_connection_events_total"          // counter (event: disconnected|reconnected|closed)
 )
 
 // MetricKind is how a metric is aggregated.
@@ -97,4 +98,5 @@ var Catalog = []MetricDef{
 	{MetricAdminWaiting, KindGauge, nil, "{operation}", "Operator requests nobody has in hand: pending, or running under a lease whose worker died"},
 	{MetricAdminOldestWait, KindGauge, nil, "s", "How long the longest-waiting operator request has waited: a worker that has stopped shows here"},
 	{MetricTick, KindCounter, []string{"tick", "outcome"}, "{tick}", "Scheduled ticks by outcome: ran, idle (nothing was due), skipped (another run held the claim) or failed"},
+	{MetricBusConnection, KindCounter, []string{"event"}, "{event}", "What happened to the NATS connection: disconnected, reconnected or closed for good"},
 }

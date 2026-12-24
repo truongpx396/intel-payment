@@ -53,6 +53,8 @@ CREATE TABLE reconcile_findings (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX reconcile_findings_scope_idx ON reconcile_findings (realm, scope_kind, scope_id, created_at DESC);
+-- The drift read asks for the findings of a handful of runs, out of a table that only grows.
+CREATE INDEX reconcile_findings_run_idx ON reconcile_findings (run_id, realm);
 
 -- A message that used its delivery budget, parked whole and never dropped (FR-043). The bus delivers a dead-letter envelope at least
 -- once, so (subject, source_id) — the subject it failed on and the bus's id for that delivery — is the letter's identity: parking

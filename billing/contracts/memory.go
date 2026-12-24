@@ -228,6 +228,9 @@ type InboxRow struct {
 	ParkedHeader http.Header
 }
 
+// ParkedBound is how many unverified deliveries one account holds at most, unless an inbox is told otherwise.
+const ParkedBound = 1000
+
 // MemInbox is the webhook queue in memory. The exported flags break it in the ways the ingress suite must be
 // able to see: a store that lies about persisting, one that refuses a duplicate, one that loses a parked body.
 type MemInbox struct {
@@ -244,6 +247,10 @@ type MemInbox struct {
 	// AckOnLease marks an event processed the moment it is leased: an acknowledgement before the work, which a
 	// later failure cannot take back.
 	AckOnLease bool
+	// UnfencedFailure records a failure from a processor whose lease another has since taken over.
+	UnfencedFailure bool
+	// UnboundedParking stores every unverified delivery, however many an account already holds.
+	UnboundedParking bool
 
 	mu          sync.Mutex
 	gate        *leaseGate
@@ -341,6 +348,15 @@ func (m *MemInbox) Park(_ context.Context, provider domain.Provider, account, ev
 	k := inboxKey(account, eventID)
 	if _, dup := m.byKey[k]; dup {
 		return nil
+	}
+	parked := 0
+	for _, r := range m.rows {
+		if r.Status == RowUnverifiable && r.Account == account {
+			parked++
+		}
+	}
+	if parked >= ParkedBound && !m.UnboundedParking {
+		return fmt.Errorf("%w: account %s holds %d", domain.ErrParkedFull, account, parked)
 	}
 	now := m.clock.Now()
 	r := &InboxRow{ID: m.newID(), Status: RowUnverifiable, NextAttemptAt: now, ReceivedAt: now, Provider: provider, Account: account,
@@ -441,6 +457,9 @@ func (m *MemInbox) MarkProcessed(_ context.Context, id, outcome string) error {
 	if r == nil {
 		return fmt.Errorf("%w: inbox row %s", md.ErrNotFound, id)
 	}
+	if r.Status == RowProcessed || r.Status == RowIgnored {
+		return nil // finished already, and it keeps the outcome it has
+	}
 	r.Status, r.Outcome, r.ProcessedAt = RowProcessed, outcome, m.clock.Now()
 	if outcome == RowIgnored {
 		r.Status = RowIgnored
@@ -450,7 +469,7 @@ func (m *MemInbox) MarkProcessed(_ context.Context, id, outcome string) error {
 }
 
 // MarkFailed implements ports.Inbox.
-func (m *MemInbox) MarkFailed(_ context.Context, id string, cause error, retryAt time.Time) (bool, error) {
+func (m *MemInbox) MarkFailed(_ context.Context, id string, attempt int, cause error, retryAt time.Time) (bool, error) {
 	m.log.Add("inbox.MarkFailed")
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -460,6 +479,9 @@ func (m *MemInbox) MarkFailed(_ context.Context, id string, cause error, retryAt
 	}
 	if m.AckOnLease && r.Status == RowProcessed {
 		return false, nil // acknowledged already: the failure has nowhere to be recorded
+	}
+	if !m.UnfencedFailure && !m.NoExclusion && (r.Status != RowProcessing || r.Attempts != attempt) {
+		return false, fmt.Errorf("%w: inbox row %s, attempt %d", domain.ErrLeaseLost, id, attempt)
 	}
 	r.Err, r.LeaseUntil = cause.Error(), time.Time{}
 	if r.Attempts >= m.MaxAttempts {

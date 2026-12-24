@@ -164,10 +164,10 @@ func (g *Ingress) count(name, provider, result string) {
 	g.d.Metrics.Count(name, 1, mports.Labels{"provider": provider, "result": result})
 }
 
-func (g *Ingress) verifyFailed(provider, account string, err error) {
+func (g *Ingress) verifyFailed(ctx context.Context, provider, account string, err error) {
 	g.d.Metrics.Count(ports.MetricWebhookVerifyFailed, 1, mports.Labels{"provider": provider})
 	// The payload is not logged: nothing about an unverified body is trusted, and it may hold PII.
-	g.d.Log.Warn("webhook signature verification failed (security event)", "provider", provider, "account", account, "error", err.Error())
+	g.d.Log.WarnContext(ctx, "webhook signature verification failed (security event)", "provider", provider, "account", account, "error", err.Error())
 }
 
 // Handle implements ports.WebhookIngress.
@@ -180,7 +180,7 @@ func (g *Ingress) Handle(ctx context.Context, provider, account string, body []b
 	case errors.Is(err, domain.ErrUnknownAccount):
 		return result(http.StatusNotFound, "unknown_account")
 	case err != nil:
-		g.d.Log.Error("webhook: provider account lookup failed", "error", err.Error())
+		g.d.Log.ErrorContext(ctx, "webhook: provider account lookup failed", "error", err.Error())
 		return result(http.StatusServiceUnavailable, "internal")
 	}
 
@@ -189,20 +189,22 @@ func (g *Ingress) Handle(ctx context.Context, provider, account string, body []b
 	e, err := g.verify(ctx, p, acct, body, header)
 	switch {
 	case errors.Is(err, domain.ErrInvalidSignature):
-		g.verifyFailed(label, acct.ID, err)
+		g.verifyFailed(ctx, label, acct.ID, err)
 		return result(http.StatusBadRequest, "invalid_signature")
 	case errors.Is(err, domain.ErrVerificationUnavailable):
 		return g.park(ctx, p.Name(), label, acct.ID, body, header)
+	case errors.Is(err, domain.ErrVerificationThrottled):
+		return g.refuse(ctx, label, acct.ID, "throttled", "verification_throttled")
 	case err != nil:
 		// Verification could not run for a reason that is ours (a secret that does not resolve, an adapter that
 		// returned nonsense). Not a 2xx — the provider must retry — and not an invalid signature.
-		g.d.Log.Error("webhook: verification failed to run", "provider", label, "account", acct.ID, "error", err.Error())
+		g.d.Log.ErrorContext(ctx, "webhook: verification failed to run", "provider", label, "account", acct.ID, "error", err.Error())
 		return result(http.StatusInternalServerError, "internal")
 	}
 
 	inserted, err := g.d.Inbox.Persist(ctx, e)
 	if err != nil {
-		g.d.Log.Error("webhook: persisting a verified delivery failed", "provider", label, "account", acct.ID, "event", e.ProviderEventID, "error", err.Error())
+		g.d.Log.ErrorContext(ctx, "webhook: persisting a verified delivery failed", "provider", label, "account", acct.ID, "event", e.ProviderEventID, "error", err.Error())
 		return result(http.StatusServiceUnavailable, "persist_failed")
 	}
 	if inserted {
@@ -218,13 +220,25 @@ func (g *Ingress) Handle(ctx context.Context, provider, account string, body []b
 // to verify again. It is named by the hash of its bytes, because nothing in it may be parsed yet.
 func (g *Ingress) park(ctx context.Context, provider domain.Provider, label, account string, body []byte, header http.Header) ports.IngressResult {
 	sum := sha256.Sum256(body)
-	if err := g.d.Inbox.Park(ctx, provider, account, "parked:"+hex.EncodeToString(sum[:]), body, header); err != nil {
-		g.d.Log.Error("webhook: parking an unverifiable delivery failed", "provider", label, "account", account, "error", err.Error())
+	err := g.d.Inbox.Park(ctx, provider, account, "parked:"+hex.EncodeToString(sum[:]), body, header)
+	switch {
+	case errors.Is(err, domain.ErrParkedFull):
+		return g.refuse(ctx, label, account, "parked_full", "parked_full")
+	case err != nil:
+		g.d.Log.ErrorContext(ctx, "webhook: parking an unverifiable delivery failed", "provider", label, "account", account, "error", err.Error())
 		return result(http.StatusServiceUnavailable, "persist_failed")
 	}
 	g.count(ports.MetricWebhookReceived, label, "parked")
-	g.d.Log.Warn("webhook parked: verification is unavailable", "provider", label, "account", account)
+	g.d.Log.WarnContext(ctx, "webhook parked: verification is unavailable", "provider", label, "account", account)
 	return result(http.StatusAccepted, "")
+}
+
+// refuse answers a delivery this deployment will not take now: 503, so the provider sends it again. A flood is what
+// brings it about, so it is counted and not logged above debug.
+func (g *Ingress) refuse(ctx context.Context, label, account, reason, code string) ports.IngressResult {
+	g.d.Metrics.Count(ports.MetricWebhookRefused, 1, mports.Labels{"provider": label, "reason": reason})
+	g.d.Log.DebugContext(ctx, "webhook refused; the provider retries it", "provider", label, "account", account, "reason", reason)
+	return result(http.StatusServiceUnavailable, code)
 }
 
 // hint publishes <prefix>.webhook.received. It is a latency optimisation only: the inbox sweep is the guarantee.
@@ -234,7 +248,7 @@ func (g *Ingress) hint(ctx context.Context, e domain.Event) {
 	}
 	payload := fmt.Sprintf(`{"account":%q,"event_id":%q}`, e.Account, e.ProviderEventID)
 	if err := g.d.Bus.Publish(ctx, g.d.SubjectPrefix+webhookReceived, []byte(payload)); err != nil {
-		g.d.Log.Warn("webhook: the received hint was not published; the inbox sweep will find the event", "error", err.Error())
+		g.d.Log.WarnContext(ctx, "webhook: the received hint was not published; the inbox sweep will find the event", "error", err.Error())
 	}
 }
 
@@ -271,9 +285,9 @@ func (g *Ingress) retryOne(ctx context.Context, d ports.ParkedDelivery) error {
 	e, err := g.verify(ports.WithReceivedAt(ctx, d.ReceivedAt), p, acct, d.Body, d.Header)
 	switch {
 	case errors.Is(err, domain.ErrInvalidSignature):
-		g.verifyFailed(label, acct.ID, err)
+		g.verifyFailed(ctx, label, acct.ID, err)
 		return g.d.Inbox.Reject(ctx, d.ID, "invalid_signature")
-	case errors.Is(err, domain.ErrVerificationUnavailable):
+	case errors.Is(err, domain.ErrVerificationUnavailable), errors.Is(err, domain.ErrVerificationThrottled):
 		return later()
 	case err != nil:
 		return err

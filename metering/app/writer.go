@@ -27,7 +27,59 @@ type Writer struct {
 	reh *rehydrator
 
 	mu   sync.Mutex
-	gaps map[string]time.Time // scope tag → when a sequence gap was first seen
+	gaps map[domain.Shard]map[string]time.Time // scope tag → when a sequence gap was first seen, by the shard it was seen on
+	seen map[domain.Shard]shardSeen            // what was last asked about each shard, and when
+}
+
+// A worker looks at every shard it owns several times a second, and there are hundreds. What rarely changes is asked
+// again after a while, not on every drain.
+const (
+	recordFor  = 5 * time.Second  // how long a shard's record is taken as read
+	statsEvery = 15 * time.Second // how often an outbox is measured for its gauges
+)
+
+type shardSeen struct {
+	rec            ports.ShardRecord
+	recAt, statsAt time.Time // zero: never
+}
+
+// due reports whether something last asked at `at` is to be asked again. A clock that went back makes it due.
+func due(now, at time.Time, every time.Duration) bool {
+	since := now.Sub(at)
+	return at.IsZero() || since >= every || since < 0
+}
+
+func (w *Writer) look(shard domain.Shard) shardSeen {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.seen[shard]
+}
+
+func (w *Writer) note(shard domain.Shard, f func(*shardSeen)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.seen == nil {
+		w.seen = map[domain.Shard]shardSeen{}
+	}
+	s := w.seen[shard]
+	f(&s)
+	w.seen[shard] = s
+}
+
+// forget drops what is remembered of a shard, so that the next drain asks again.
+func (w *Writer) forget(shard domain.Shard) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.seen, shard)
+}
+
+// record reads the shard's record from the books, and remembers it.
+func (w *Writer) record(ctx context.Context, shard domain.Shard) (ports.ShardRecord, error) {
+	rec, err := w.d.Books.EnsureShard(ctx, shard)
+	if err == nil {
+		w.note(shard, func(s *shardSeen) { s.rec, s.recAt = rec, w.d.Clock.Now() })
+	}
+	return rec, err
 }
 
 var _ ports.LedgerWriter = (*Writer)(nil)
@@ -58,7 +110,7 @@ func NewWriter(cfg metering.Config, d Deps) (*Writer, error) {
 	if met == nil {
 		met = nopMetrics{}
 	}
-	return &Writer{cfg: cfg, d: d, met: met, reh: newRehydrator(cfg, d, met), gaps: map[string]time.Time{}}, nil
+	return &Writer{cfg: cfg, d: d, met: met, reh: newRehydrator(cfg, d, met), gaps: map[domain.Shard]map[string]time.Time{}}, nil
 }
 
 // Rehydrate rebuilds a stale or brand-new account from booked + open suspense at applied_seq.
@@ -78,11 +130,12 @@ func (w *Writer) Drain(ctx context.Context, shard domain.Shard) (int, error) {
 }
 
 func (w *Writer) drain(ctx context.Context, shard domain.Shard, mayRecover bool, minIdle time.Duration) (int, error) {
-	if err := w.syncShard(ctx, shard); err != nil {
+	rec, err := w.syncShard(ctx, shard)
+	if err != nil {
 		return 0, err
 	}
 	if mayRecover {
-		if reason := w.failedOver(ctx, shard); reason != "" {
+		if reason := w.failedOver(ctx, shard, rec); reason != "" {
 			return 0, w.Recover(ctx, shard, reason)
 		}
 	}
@@ -137,46 +190,54 @@ func (w *Writer) drain(ctx context.Context, shard domain.Shard, mayRecover bool,
 // has never been opened (first boot, or a Redis that lost everything) is opened at its recorded
 // generation; one left behind by a half-finished bump is caught up. A hot generation AHEAD of
 // Postgres means the books were restored from an older backup — the one thing that must not be
-// papered over.
-func (w *Writer) syncShard(ctx context.Context, shard domain.Shard) error {
-	rec, err := w.d.Books.EnsureShard(ctx, shard)
-	if err != nil {
-		return err
-	}
+// papered over. The record is read from the books when it is stale or the hot tier disagrees with it.
+func (w *Writer) syncShard(ctx context.Context, shard domain.Shard) (ports.ShardRecord, error) {
 	st, err := w.d.Balance.ShardState(ctx, shard)
 	if err != nil {
-		return err
+		return ports.ShardRecord{}, err
+	}
+	seen := w.look(shard)
+	rec := seen.rec
+	if due(w.d.Clock.Now(), seen.recAt, recordFor) || !st.Open || st.Gen != rec.Gen {
+		if rec, err = w.record(ctx, shard); err != nil {
+			return ports.ShardRecord{}, err
+		}
 	}
 	switch {
 	case !st.Open:
 		if err := w.d.Balance.OpenShard(ctx, shard, rec.Gen); err != nil {
-			return err
+			return rec, err
 		}
 		if rec.Frozen {
-			return w.d.Balance.FreezeShard(ctx, shard, rec.Reason)
+			return rec, w.d.Balance.FreezeShard(ctx, shard, rec.Reason)
 		}
 	case st.Gen < rec.Gen:
-		return w.d.Balance.BumpShard(ctx, shard, rec.Gen)
+		return rec, w.d.Balance.BumpShard(ctx, shard, rec.Gen)
 	case st.Gen > rec.Gen:
-		return fmt.Errorf("shard %d: the hot tier is at generation %d but the books at %d — the books were restored from an older backup; refusing to serve", shard, st.Gen, rec.Gen)
+		return rec, fmt.Errorf("shard %d: the hot tier is at generation %d but the books at %d — the books were restored from an older backup; refusing to serve", shard, st.Gen, rec.Gen)
 	}
-	return nil
+	return rec, nil
 }
 
 // failedOver reports why the shard must be recovered even though no intent has yet shown a
 // regression: the replication id of the node serving it changed, so it may have lost a suffix of
 // its history (a restart from a truncated AOF, a failover to a lagging replica).
-func (w *Writer) failedOver(ctx context.Context, shard domain.Shard) string {
-	rec, err := w.d.Books.EnsureShard(ctx, shard)
-	if err != nil {
-		return ""
-	}
+func (w *Writer) failedOver(ctx context.Context, shard domain.Shard, rec ports.ShardRecord) string {
 	id, err := w.d.Balance.NodeID(ctx, shard)
 	if err != nil {
 		return "" // cannot tell; the sequence check remains
 	}
+	if id == rec.NodeReplID {
+		return ""
+	}
+	// The remembered record may be behind the books: ask them before calling it a failover.
+	if rec, err = w.record(ctx, shard); err != nil {
+		return ""
+	}
 	if rec.NodeReplID == "" {
-		_ = w.d.Books.SetNodeReplID(ctx, shard, id)
+		if err := w.d.Books.SetNodeReplID(ctx, shard, id); err == nil {
+			w.note(shard, func(s *shardSeen) { s.rec.NodeReplID = id })
+		}
 		return ""
 	}
 	if id != rec.NodeReplID {
@@ -185,36 +246,55 @@ func (w *Writer) failedOver(ctx context.Context, shard domain.Shard) string {
 	return ""
 }
 
-// observe exports the shard's outbox depth and the age of its oldest entry.
+// observe exports the shard's outbox depth and the age of its oldest entry, every statsEvery, and the age of the
+// oldest sequence gap seen on it, which costs nothing to know.
 func (w *Writer) observe(ctx context.Context, shard domain.Shard) {
-	st, err := w.d.Stream.Stats(ctx, shard)
-	if err != nil {
-		return
-	}
 	l := ports.Labels{"shard": fmt.Sprint(int(shard))}
-	w.met.Gauge(ports.MetricOutboxDepth, st.Pending+st.Undelivered, l)
-	age := max(st.OldestPendingAge, st.OldestUndelivered)
-	w.met.Gauge(ports.MetricOutboxAge, int64(age.Seconds()), l)
+	if now := w.d.Clock.Now(); due(now, w.look(shard).statsAt, statsEvery) {
+		if st, err := w.d.Stream.Stats(ctx, shard); err == nil {
+			w.note(shard, func(s *shardSeen) { s.statsAt = now })
+			w.met.Gauge(ports.MetricOutboxDepth, st.Pending+st.Undelivered, l)
+			age := max(st.OldestPendingAge, st.OldestUndelivered)
+			w.met.Gauge(ports.MetricOutboxAge, int64(age.Seconds()), l)
+		}
+	}
 
 	w.mu.Lock()
 	var oldest time.Duration
 	now := w.d.Clock.Now()
-	for _, since := range w.gaps {
+	for _, since := range w.gaps[shard] {
 		oldest = max(oldest, now.Sub(since))
 	}
 	w.mu.Unlock()
 	w.met.Gauge(ports.MetricWriterSeqGap, int64(oldest.Seconds()), l)
 }
 
-func (w *Writer) noteGap(tag string, gap bool) {
+// ReleaseShard forgets a shard this writer no longer owns: what it saw there is dropped, and the shard's
+// gauges go to 0. Another worker books it now and reports it; a value left standing here would hold the
+// alert (which takes the maximum over every process) until this one restarted.
+func (w *Writer) ReleaseShard(shard domain.Shard) {
+	w.mu.Lock()
+	delete(w.gaps, shard)
+	delete(w.seen, shard)
+	w.mu.Unlock()
+	l := ports.Labels{"shard": fmt.Sprint(int(shard))}
+	for _, name := range []string{ports.MetricWriterSeqGap, ports.MetricOutboxDepth, ports.MetricOutboxAge} {
+		w.met.Gauge(name, 0, l)
+	}
+}
+
+func (w *Writer) noteGap(shard domain.Shard, tag string, gap bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !gap {
-		delete(w.gaps, tag)
+		delete(w.gaps[shard], tag)
 		return
 	}
-	if _, ok := w.gaps[tag]; !ok {
-		w.gaps[tag] = w.d.Clock.Now()
+	if w.gaps[shard] == nil {
+		w.gaps[shard] = map[string]time.Time{}
+	}
+	if _, ok := w.gaps[shard][tag]; !ok {
+		w.gaps[shard][tag] = w.d.Clock.Now()
 	}
 }
 
@@ -257,9 +337,10 @@ func (w *Writer) processScope(ctx context.Context, shard domain.Shard, ds []port
 }
 
 // settleFailure decides what a failed booking means: retry later, or — once the delivery budget is
-// spent — park it.
+// spent — park it. Busy books are only ever retried: parking takes no scope lock, so it would succeed
+// against a good intent that did nothing but wait behind somebody else.
 func (w *Writer) settleFailure(ctx context.Context, shard domain.Shard, d ports.Delivery, cause error) (scopeResult, error) {
-	if d.Attempts < w.cfg.MaxAttempts {
+	if d.Attempts < w.cfg.MaxAttempts || errors.Is(cause, ports.ErrBooksBusy) {
 		return scopeResult{}, fmt.Errorf("book %s seq %d (attempt %d of %d): %w", d.Intent.Scope.Tag(), d.Intent.Seq, d.Attempts, w.cfg.MaxAttempts, cause)
 	}
 	if err := w.parkPoison(ctx, shard, d, cause); err != nil {

@@ -35,6 +35,9 @@ var Types = []string{
 var (
 	ErrNotFound = errors.New("events: not found")
 	ErrInvalid  = errors.New("events: invalid request")
+	// ErrLeaseLost refuses a failure recorded under a claim that is no longer the delivery's current one:
+	// its lease lapsed and another claim holds it, or it has since been settled.
+	ErrLeaseLost = errors.New("events: the claim on this delivery was lost")
 )
 
 // Event is one thing that happened, as the log holds it. The log is append-only: nothing about an event changes after it is written.
@@ -126,4 +129,7 @@ type Due struct {
 	Attempts   int // failed attempts so far
 	// CreatedAt is when the delivery was owed: the 72-hour retry window runs from it.
 	CreatedAt time.Time
+	// LeasedUntil is when this claim's lease lapses, and the claim's name: a failure is recorded under it,
+	// so one that arrives after another claim took the delivery over changes nothing.
+	LeasedUntil time.Time
 }

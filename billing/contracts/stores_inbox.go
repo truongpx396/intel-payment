@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -89,6 +90,12 @@ func persist(t testing.TB, in ports.Inbox, e domain.Event) bool {
 	}
 	return inserted
 }
+
+// CaseStaleLease is the inbox contract's case for a processor that outlived its lease.
+const CaseStaleLease = "a failure from a lapsed lease is refused and leaves what the event has become, and a success is kept"
+
+// CaseParkedBound is the inbox contract's case for the bound on what nobody has verified.
+const CaseParkedBound = "an account holds a bounded number of parked deliveries, and one already held still succeeds"
 
 // InboxCases are the subtests of InboxContract (payments invariants 5, 6, 14; D34).
 func InboxCases() []StoreCase[InboxFactory] {
@@ -197,7 +204,7 @@ func InboxCases() []StoreCase[InboxFactory] {
 				if len(got) != 1 || got[0].Attempts != attempt {
 					t.Fatalf("attempt %d: leased %+v", attempt, got)
 				}
-				dead, err := in.MarkFailed(Ctx(), got[0].ID, errors.New("meter is down"), clock.Now().Add(time.Minute))
+				dead, err := in.MarkFailed(Ctx(), got[0].ID, got[0].Attempts, errors.New("meter is down"), clock.Now().Add(time.Minute))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -215,6 +222,83 @@ func InboxCases() []StoreCase[InboxFactory] {
 			}
 			if _, ok, _ := in.Oldest(Ctx()); ok {
 				t.Fatal("a dead event still counts as waiting to be fulfilled: it would pin the age gauge forever")
+			}
+		}},
+		{CaseParkedBound, func(t testing.TB, mk InboxFactory) {
+			in := mk(t, mcontracts.NewFakeClock(Start), 5)
+			park := func(account string, i int) error {
+				return in.Park(Ctx(), ProviderName, account, fmt.Sprintf("parked:%d", i), []byte("body"), http.Header{})
+			}
+			for i := range ParkedBound {
+				if err := park(AccountID, i); err != nil {
+					t.Fatalf("delivery %d of %d: %v", i+1, ParkedBound, err)
+				}
+			}
+			if err := park(AccountID, ParkedBound); !errors.Is(err, domain.ErrParkedFull) {
+				t.Fatalf("delivery %d = %v, want ErrParkedFull: what nobody verified is bounded", ParkedBound+1, err)
+			}
+			if err := park(AccountID, 0); err != nil {
+				t.Fatalf("a redelivery of one already held = %v, want it to succeed", err)
+			}
+			if err := park(OtherAccountID, ParkedBound); err != nil {
+				t.Fatalf("another account's delivery = %v: one account's flood must not fill another's room", err)
+			}
+			held, err := in.LeaseParked(Ctx(), 1, time.Minute)
+			if err != nil || len(held) != 1 {
+				t.Fatalf("lease = %v, %v", held, err)
+			}
+			if err := in.Reject(Ctx(), held[0].ID, "invalid_signature"); err != nil {
+				t.Fatal(err)
+			}
+			if held[0].Account == AccountID {
+				if err := park(AccountID, ParkedBound+1); err != nil {
+					t.Fatalf("after one was rejected, the next = %v, want room for it", err)
+				}
+			}
+		}},
+		{CaseStaleLease, func(t testing.TB, mk InboxFactory) {
+			clock := mcontracts.NewFakeClock(Start)
+			in := mk(t, clock, 2)
+			persist(t, in, fullEvent("a", us(time.Second), "cus_1"))
+			first := leaseAll(t, in, 10, ttl)
+			clock.Advance(ttl + time.Second)
+			second := leaseAll(t, in, 10, ttl)
+			if len(first) != 1 || len(second) != 1 || second[0].Attempts != 2 {
+				t.Fatalf("leased %+v then %+v, want the lapsed event taken over", first, second)
+			}
+			late := func(by ports.LeasedEvent) error {
+				dead, err := in.MarkFailed(Ctx(), by.ID, by.Attempts, errors.New("late"), clock.Now().Add(time.Minute))
+				if dead {
+					t.Fatalf("a failure from attempt %d killed the event", by.Attempts)
+				}
+				return err
+			}
+			if err := late(first[0]); !errors.Is(err, domain.ErrLeaseLost) {
+				t.Fatalf("a failure from the lapsed lease = %v, want ErrLeaseLost", err)
+			}
+			clock.Advance(time.Minute)
+			if got := leaseAll(t, in, 10, ttl); len(got) != 0 {
+				t.Fatalf("a failure from the lapsed lease released the event its successor holds: %v", ids(got))
+			}
+			// The lapsed processor succeeds after all: the work is done, whoever says so.
+			if err := in.MarkProcessed(Ctx(), first[0].ID, "processed"); err != nil {
+				t.Fatalf("a success from the lapsed lease = %v, want it recorded", err)
+			}
+			if err := late(second[0]); !errors.Is(err, domain.ErrLeaseLost) {
+				t.Fatalf("a failure after the event was finished = %v, want ErrLeaseLost", err)
+			}
+			if err := in.MarkProcessed(Ctx(), second[0].ID, "processed"); err != nil {
+				t.Fatalf("a second success = %v, want nothing to happen", err)
+			}
+			clock.Advance(24 * time.Hour)
+			if got := leaseAll(t, in, 10, ttl); len(got) != 0 {
+				t.Fatalf("a finished event was leased again: %v", ids(got))
+			}
+			if _, ok, _ := in.Oldest(Ctx()); ok {
+				t.Fatal("a finished event still counts as waiting")
+			}
+			if _, err := in.MarkFailed(Ctx(), "00000000-0000-0000-0000-000000000000", 1, errors.New("late"), clock.Now()); !errors.Is(err, md.ErrNotFound) {
+				t.Fatalf("MarkFailed of an unknown event = %v, want ErrNotFound", err)
 			}
 		}},
 		{"processed and ignored events are never leased again, and an unknown event is not found", func(t testing.TB, mk InboxFactory) {

@@ -108,10 +108,10 @@ docs or comments that imply more or less than that.
   in a file, a log line, a fixture or a commit.
 - `.claude/worktrees/` is git-ignored scratch space for agent worktrees; don't commit it or edit in it
   from the main checkout.
-- **Open engineering findings** (not yet fixed) are in
-  [docs/reviews/2026-11-21-go-engineering-review.md](docs/reviews/2026-11-21-go-engineering-review.md), each with
-  where, why, the red test to write first and how to verify. Read the entry before changing the code it names, and
-  mark it fixed there in the same PR.
+- **Engineering review findings** are in
+  [docs/reviews/2026-11-21-go-engineering-review.md](docs/reviews/2026-11-21-go-engineering-review.md): F01–F24 are
+  fixed (#67), with what each fix left out; F25 (complexity hot spots) says to split one of those functions when a
+  change already touches it.
 
 ## This directory's Claude configuration
 

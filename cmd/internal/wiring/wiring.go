@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -60,9 +60,9 @@ func (s *Stores) Close() {
 func (s *Stores) Defer(f func()) { s.closers = append(s.closers, f) }
 
 // Open connects Postgres and Redis. It refuses a schema that is not at head and a shard count that disagrees
-// with the books. maxConns sizes the Postgres pool (0 leaves pgx's default): a worker holds one connection per
-// shard it owns.
-func Open(ctx context.Context, cfg metering.Config, maxConns int) (_ *Stores, err error) {
+// with the books. app names the process to the database. maxConns sizes the Postgres pool (0 leaves pgx's
+// default): a worker holds one connection per shard it owns.
+func Open(ctx context.Context, cfg metering.Config, app string, maxConns int, tune ...func(*pgxpool.Config)) (_ *Stores, err error) {
 	s := &Stores{}
 	defer func() {
 		if err != nil {
@@ -74,7 +74,7 @@ func Open(ctx context.Context, cfg metering.Config, maxConns int) (_ *Stores, er
 	if maxConns > 0 {
 		dsn = WithMaxConns(dsn, maxConns)
 	}
-	if s.Pool, err = pgadapter.Connect(ctx, dsn); err != nil {
+	if s.Pool, err = pgadapter.ConnectAs(ctx, dsn, app, tune...); err != nil {
 		return nil, fmt.Errorf("the ledger database is not reachable (PAYMENT_LEDGER_DSN): %w", err)
 	}
 	s.Defer(s.Pool.Close)
@@ -132,28 +132,57 @@ func Pricers(limit domain.Credits) ports.PricerRegistry {
 	}
 }
 
-// NewBus builds the bus warn/blocked events go to, and the function that closes it.
-func NewBus(ctx context.Context, b envcfg.Bus, cfg metering.Config, rdb goredis.UniversalClient) (ports.Bus, func(), error) {
+// splitBus is the bus of a deployment whose hosts read from somewhere other than Redis streams. The service
+// and the worker are one program in two processes and hear each other on Redis streams, which is all the
+// worker speaks: entitlement and config evictions, the hint that a webhook was stored, and the warnings the
+// worker records as outbound webhooks. PAYMENT_BUS adds where the host's copy goes; it moves none of that.
+type splitBus struct {
+	ports.Bus           // the engine's own: every subscription, its backlog and its trimming
+	host      ports.Bus // PAYMENT_BUS: a copy of everything published
+}
+
+// Publish writes to both. Either failing is the caller's error, and the other is still attempted.
+func (b splitBus) Publish(ctx context.Context, subject string, payload []byte) error {
+	return errors.Join(b.Bus.Publish(ctx, subject, payload), b.host.Publish(ctx, subject, payload))
+}
+
+// NewBus builds the bus a process publishes its announcements to and listens on, and the function that
+// closes it. w hears what happens to a connection that is the process's own to keep (JetStream's).
+func NewBus(ctx context.Context, b envcfg.Bus, cfg metering.Config, rdb goredis.UniversalClient, w Watch) (ports.Bus, func(), error) {
 	switch b.Kind {
 	case envcfg.BusJetStream:
-		nc, err := nats.Connect(b.URL, nats.Name("intel-payment"), nats.Timeout(5*time.Second))
+		stopping := &atomic.Bool{}
+		nc, err := nats.Connect(b.URL, natsOptions(w, stopping)...)
+		closeConn := func() {
+			stopping.Store(true)
+			nc.Close()
+		}
 		if err != nil {
 			return nil, nil, errors.New("PAYMENT_BUS_URL: the NATS server is not reachable")
 		}
-		bus, err := natsjetstream.NewBus(ctx, nc, natsjetstream.BusOptions{
+		host, err := natsjetstream.NewBus(ctx, nc, natsjetstream.BusOptions{
 			Clock: system.Clock{}, Prefix: cfg.SubjectPrefix, Retention: b.Retention, AckWait: cfg.AckWait, MaxAttempts: cfg.MaxAttempts,
 		})
 		if err != nil {
-			nc.Close()
+			closeConn()
 			return nil, nil, err
 		}
-		return bus, nc.Close, nil
+		own, err := streamsBus(cfg, rdb)
+		if err != nil {
+			closeConn()
+			return nil, nil, err
+		}
+		return splitBus{Bus: own, host: host}, closeConn, nil
 	default:
-		host, _ := os.Hostname()
-		bus, err := redisstreams.NewBus(rdb, redisstreams.BusOptions{
-			Clock: system.Clock{}, Prefix: cfg.SubjectPrefix, Consumer: fmt.Sprintf("%s-%d", host, os.Getpid()),
-			AckWait: cfg.AckWait, MaxAttempts: cfg.MaxAttempts,
-		})
+		bus, err := streamsBus(cfg, rdb)
 		return bus, func() {}, err
 	}
+}
+
+func streamsBus(cfg metering.Config, rdb goredis.UniversalClient) (ports.Bus, error) {
+	host, _ := os.Hostname()
+	return redisstreams.NewBus(rdb, redisstreams.BusOptions{
+		Clock: system.Clock{}, Prefix: cfg.SubjectPrefix, Consumer: fmt.Sprintf("%s-%d", host, os.Getpid()),
+		AckWait: cfg.AckWait, MaxAttempts: cfg.MaxAttempts,
+	})
 }

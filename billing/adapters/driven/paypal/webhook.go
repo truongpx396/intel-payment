@@ -40,6 +40,12 @@ func (p *Provider) VerifyWebhook(ctx context.Context, acct domain.ProviderAccoun
 	if algo == "" || certURL == "" || id == "" || sig == "" || sent == "" {
 		return domain.Event{}, fmt.Errorf("%w: a PAYPAL-* header is missing", domain.ErrInvalidSignature)
 	}
+	if algo != signingAlgorithm {
+		return domain.Event{}, fmt.Errorf("%w: PAYPAL-AUTH-ALGO is not %s", domain.ErrInvalidSignature, signingAlgorithm)
+	}
+	if !fromPayPal(certURL) {
+		return domain.Event{}, fmt.Errorf("%w: PAYPAL-CERT-URL is not an https address of PayPal's", domain.ErrInvalidSignature)
+	}
 	at, err := time.Parse(time.RFC3339Nano, sent)
 	if err != nil {
 		return domain.Event{}, fmt.Errorf("%w: PAYPAL-TRANSMISSION-TIME is not a time", domain.ErrInvalidSignature)
@@ -58,6 +64,9 @@ func (p *Provider) VerifyWebhook(ctx context.Context, acct domain.ProviderAccoun
 	// event it signed for the sender's own webhook. This checks syntax only; nothing is read out of the body yet.
 	if !json.Valid(body) {
 		return domain.Event{}, fmt.Errorf("%w: the body is not a single JSON value", domain.ErrInvalidSignature)
+	}
+	if !p.verifies.spend(acct.ID, p.cfg.Clock.Now()) {
+		return domain.Event{}, fmt.Errorf("%w: account %s", domain.ErrVerificationThrottled, acct.ID)
 	}
 	if err := p.verifyRemotely(ctx, acct, verifyRequest(algo, certURL, id, sig, sent, webhookID, body)); err != nil {
 		return domain.Event{}, err

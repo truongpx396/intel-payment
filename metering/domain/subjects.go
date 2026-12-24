@@ -14,11 +14,21 @@ const SubjectJob = "job"
 // Kinds are host-defined, except "job".
 type Subjects map[string]string // kind → id: {"user": "u1", "api_key": "k7", "job": "run_42"}
 
-// Validate refuses empty kinds and ids: a subject counter keyed on "" would merge everyone's spend.
+// Validate refuses empty kinds and ids — a subject counter keyed on "" would merge everyone's spend — and
+// bounds how many there are and how long: each one names a counter.
 func (s Subjects) Validate() error {
+	if len(s) > MaxSubjects {
+		return fmt.Errorf("%w: at most %d subjects", ErrInvalid, MaxSubjects)
+	}
 	for k, v := range s {
 		if k == "" || v == "" {
 			return fmt.Errorf("%w: subject kind and id must be non-empty", ErrInvalid)
+		}
+		if err := checkText("subject kind", k, MaxSubjectKindBytes); err != nil {
+			return err
+		}
+		if err := checkText("subject id", v, MaxSubjectIDBytes); err != nil {
+			return err
 		}
 	}
 	return nil

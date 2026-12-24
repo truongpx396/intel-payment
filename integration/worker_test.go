@@ -219,15 +219,11 @@ func TestAWorkerThatIsToldToStopReleasesItsShards(t *testing.T) {
 	env := workerEnv(realm, dsn, "PAYMENT_BALANCE_REDIS_URL", rdURL)
 	a := startWorker(t, env)
 	awaitOwning(t, pool, a, 8)
-	b := startWorker(t, env) // a second replica owns nothing while the first holds everything
-	b.listening(t, "ops")
-	time.Sleep(time.Second)
-	if locks, _ := shardsOwned(t, pool); locks != 8 {
-		t.Fatalf("%d shard locks held, want 8", locks)
-	}
-	if n := strings.Count(b.logs.String(), `"msg":"shard acquired"`); n != 0 {
-		t.Fatalf("the second replica took %d shards the first still holds: ownership is exclusive", n)
-	}
+	b := startWorker(t, env) // a second replica is given its share, and no shard is ever held by both
+	eventually(t, 30*time.Second, "the two to hold four each", func() bool {
+		locks, _ := shardsOwned(t, pool)
+		return locks == 8 && held(a) == 4 && held(b) == 4
+	})
 
 	must(t, a.cmd.Process.Signal(syscall.SIGTERM))
 	if code := a.waitExit(t, 20*time.Second); code != 0 {

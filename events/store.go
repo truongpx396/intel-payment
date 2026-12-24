@@ -40,10 +40,13 @@ type Store interface {
 
 	// Claim takes up to limit deliveries due at now, leasing each for lease: until the lease lapses no other Claim returns it.
 	Claim(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]Due, error)
-	// Delivered records a 2xx.
+	// Delivered records a 2xx. It is taken from any claimant, stale or not, because the host did receive the
+	// event; a delivery already delivered keeps its first record.
 	Delivered(ctx context.Context, deliveryID string, status int, at time.Time) error
-	// Failed records a failed attempt: the next try, or the end of the retries.
-	Failed(ctx context.Context, deliveryID string, f Failure) error
+	// Failed records a failed attempt of the claim leasedUntil names (Due.LeasedUntil): the next try, or the
+	// end of the retries. A claim that is no longer the delivery's current one is ErrLeaseLost and changes
+	// nothing.
+	Failed(ctx context.Context, deliveryID string, leasedUntil time.Time, f Failure) error
 	// ExpireStale ends the retries of every pending delivery older than Window (an endpoint that was switched off keeps its owed
 	// deliveries, and they must not stay pending forever). It returns how many it ended, per realm and endpoint.
 	ExpireStale(ctx context.Context, now time.Time) ([]Ended, error)

@@ -127,7 +127,7 @@ func (s *Store) ShardState(ctx context.Context, sh domain.Shard) (ports.ShardSta
 	defer cancel()
 	h, err := s.rdb.HGetAll(ctx, metaKey(sh)).Result()
 	if err != nil {
-		return ports.ShardState{}, wrapErr("HGETALL meta", err)
+		return ports.ShardState{}, failed(ctx, "HGETALL meta", err)
 	}
 	if h["gen"] == "" {
 		return ports.ShardState{}, nil
@@ -182,13 +182,13 @@ func (s *Store) NodeID(ctx context.Context, sh domain.Shard) (string, error) {
 	if cc, ok := s.rdb.(*goredis.ClusterClient); ok {
 		node, err := cc.MasterForKey(ctx, metaKey(sh))
 		if err != nil {
-			return "", wrapErr("cluster route", err)
+			return "", failed(ctx, "cluster route", err)
 		}
 		c = node
 	}
 	info, err := c.Info(ctx, "replication").Result()
 	if err != nil {
-		return "", wrapErr("INFO replication", err)
+		return "", failed(ctx, "INFO replication", err)
 	}
 	for _, line := range strings.Split(info, "\n") {
 		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "master_replid:"); ok {

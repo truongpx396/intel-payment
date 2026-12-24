@@ -302,6 +302,22 @@ above `MaxOperationAmount`), `ErrInsufficient` (409 — a transfer that would ov
 `ErrShardFrozen`, `ErrBackpressure` — are typed too: the Meter rehydrates on the first and defers
 usage to the journal on the others, so none of them reaches a `Record` caller.
 
+### Identifier limits
+
+Every string a caller names is stored, indexed or used as a key. One the books cannot index is debited in
+the hot tier and then never booked, so each has a limit and every `Meter` refuses past it with
+`ErrInvalid`, before anything moves. The limits are inclusive, in bytes of UTF-8 with no control
+characters:
+
+| Field | Limit |
+|---|---|
+| `idem_key`, `source_key` | 512 bytes (above the longest the service builds itself: an auto top-up's carries the whole scope) |
+| `rate_key`, `resource`, a grant's or transfer's `reason` | 128 bytes |
+| a unit, a limit's name | 64 bytes |
+| a subject's kind / id | 64 / 256 bytes, at most 16 subjects |
+| quantities on an event, limits on an `Admit` | at most 32, at most 16 |
+| `attributes`, `ref` | at most 32 entries; a name of 64 bytes, a value of 1024 |
+
 ---
 
 ## Credit pools
@@ -487,6 +503,16 @@ ceilings is serving unbounded), and a limit sized by an entitlement that cannot 
 `AdmitFail` only for that limit (`ErrQuotaUnavailable` under `fail_closed`; `domain.ErrQuotaNotGranted`
 means nothing grants it, and the limit keeps its row's own `max`).
 
+A hot call gives up at its own budget (`AdmitTimeout` for reads, `RecordTimeout` for mutations). The
+deadline binds the socket, so a store that stops answering without hanging up costs that budget and no
+more, and then `AdmitFail` decides as above.
+
+The **caller's** cancellation or deadline is not an outage. `Admit` and `Record` answer
+`context.Canceled` or `context.DeadlineExceeded`, count no fail-open and no deferral, and journal nothing
+on that account; `Admit`'s latency is observed with `outcome="cancelled"`. An adapter reports it as such,
+never as `ErrHotStoreUnavailable`, which is kept for its own budget expiring and for a store that cannot
+serve.
+
 ### Retries across a price change
 
 The fingerprint of a usage charge includes its amount. A retry of one event after a new rate card
@@ -537,6 +563,8 @@ type Meter interface {
 // `cmd/payment-worker`, never a request-serving tier, with ONE owner per shard at a time
 // (a Postgres advisory lock). Correctness rests on idempotency rows and per-scope transaction
 // locks, NOT on "only one replica runs"; single ownership exists for ordering and throughput.
+// A booking does not wait for a lock for ever (5 s): one not had in time is ErrBooksBusy, and the
+// delivery comes back. It is never parked for that, however often it has been delivered.
 type LedgerWriter interface {
 	// Drain books a shard's intents IN PER-SCOPE SEQUENCE ORDER, batched, then XACKs them.
 	// A redelivery, a gap and a sequence regression are told apart by the watermark plus the
@@ -1526,7 +1554,7 @@ Invariant 15 requires that every terminal state be observable, which means the m
 | `metering_drift_findings_total` | counter (`realm`, `outcome`) | `drift` or `regression` at **equal** sequence numbers — a defect by construction (invariant 9) |
 | `metering_drift_abs_credits` | gauge (`shard`) | Σ \|drift\| of the last run, never netted |
 | `metering_reconcile_deferred_total` | counter (`shard`) | scopes with intents in flight at reconcile time: lag, not drift — see the outbox age |
-| `metering_outbox_depth` | gauge (`shard`) | a rising depth means the writer is behind; every undrained intent is inside the RPO window |
+| `metering_outbox_depth` | gauge (`shard`) | measured every 15 s. A rising depth means the writer is behind; every undrained intent is inside the RPO window |
 | `metering_outbox_age_seconds` | gauge (`shard`) | depth alone hides a single stuck entry. Age catches a poisoned head-of-line |
 | `metering_writer_seq_gap_seconds` | gauge (`shard`) | a sequence gap older than `GapTimeout`: an intent is missing from the stream |
 | `metering_hot_regression_total` | counter (`shard`) | the hot tier lost history (restart, failover) — the shard froze and rebuilt from the books |
@@ -1536,7 +1564,7 @@ Invariant 15 requires that every terminal state be observable, which means the m
 | `metering_suspense_open` | gauge (`realm`, `reason`) | open suspense entries. Anything older than a minute is a correction that is not landing |
 | `metering_transfer_in_transit_age_seconds` | gauge (`realm`) | the oldest transfer in transit; beyond `TransferTransitAlarm` it pages |
 | `metering_rehydrate_total` | counter (`realm`, `cause`) | `new_scope` is normal; `stale` follows a generation bump |
-| `metering_price_error_total` | counter (`realm`, `rate_key`, `reason`) | fail-closed pricing refusing real traffic — usually a card missing a newly launched SKU |
+| `metering_price_error_total` | counter (`realm`, `rate_key`, `reason`) | fail-closed pricing refusing real traffic — usually a card missing a newly launched SKU. `rate_key` is the caller's only when the active card prices it, and `(unknown)` otherwise, so an unbounded caller value never makes a series; the raw key is logged at debug level |
 | `metering_stale_event_total` | counter (`realm`) | events refused as older than the dedup window — a producer retrying far too late |
 | `metering_default_partition_rows` | gauge (`table`) | rows in a DEFAULT partition: the partition tick is behind, and must be fixed before a partition can be created for that range |
 | `metering_effect_failed_total` | counter (`kind`) | a follow-up to a booking (a transfer's second leg, a correction, a balance-low notification) failed after the commit. A sweep finishes it; a rising count means the hot tier is refusing the writer |
@@ -1549,8 +1577,9 @@ Invariant 15 requires that every terminal state be observable, which means the m
 | `metering_admin_operations_waiting` | gauge | operator requests nobody has in hand: pending, or running under a lease whose worker died. Read from the database |
 | `metering_admin_operations_oldest_wait_seconds` | gauge | how long the longest-waiting of them has waited. **A worker that has stopped shows here**, and an operator's request is waiting on it |
 | `metering_tick_total` | counter (`tick`, `outcome`) | scheduled ticks by outcome: `ran` (work was done), `idle` (nothing was due, nothing written), `skipped` (another run held the claim — normal when a tick is delivered twice) or `failed` (the bus redelivers it, then parks it). A tick that stops arriving shows as a counter that stops moving |
+| `metering_bus_connection_events_total` | counter (`event`) | what happened to `paymentd`'s NATS connection (`PAYMENT_BUS=nats_jetstream` only): `disconnected`, `reconnected`, or `closed` for good, after which `/readyz` answers not ready. It reconnects for ever, so `closed` means the server refused it |
 | `events_recorded_total` | counter (`type`) | events appended to the outbound log — one per fact, however often the bus delivers the announcement behind it |
-| `events_delivery_total` | counter (`outcome`) | webhook attempts: `delivered` (a 2xx), `retry` (anything else, within the 72 h window) or `dead` (the retries ended) |
+| `events_delivery_total` | counter (`outcome`) | webhook attempts: `delivered` (a 2xx), `retry` (anything else, within the 72 h window), `dead` (the retries ended) or `lease_lost` (a failure that arrived after another claim took the delivery over, and was not recorded) |
 | `events_delivery_failed_total` | counter (`realm`, `endpoint`) | deliveries marked dead after the 72 h retry window — **one page each**, naming the endpoint that failed. The host always has the event in `GET /v1/events` — see [outbound-events.md](./outbound-events.md) |
 | `events_dead_deliveries` | gauge (`realm`) | dead deliveries nobody has re-driven, read from the database: the number the page is written against |
 | `events_delivery_lag_seconds` | histogram (`realm`) | seconds from an event being recorded to the 2xx that delivered it |
@@ -1560,6 +1589,8 @@ Invariant 15 requires that every terminal state be observable, which means the m
 | `billing_webhook_ignored_total` | counter (`provider`, `reason`) | events ignored by design — `unsubscribed_type`, `unknown_customer` (a provider account can carry customers this deployment never created), `unknown_price` (a customer paid for something the catalogue does not sell: investigate) |
 | `billing_webhook_failed_total` | counter (`provider`) | a failed attempt to process an inbox event; each is retried on a backoff |
 | `billing_webhook_dead_total` | counter (`provider`) | an inbox event that failed every attempt: a verified payment event no one has fulfilled. **Pages** |
+| `billing_webhook_lease_lost_total` | counter (`provider`) | a failed attempt reported after another processor had taken the event over, so not recorded. Rising means processing outlives the lease |
+| `billing_webhook_refused_total` | counter (`provider`, `reason`) | a delivery answered `503` unread, so the provider sends it again: `throttled` (the account's budget of verify calls is spent) or `parked_full` (it holds all the parked deliveries it may). Rising means a flood, or a budget smaller than the traffic |
 | `billing_webhook_foreign_realm_total` | counter (`provider`) | a verified event whose customer resolves to a realm its account does not serve (payments invariant 19): a **security** event |
 | `billing_payment_underpaid_total` | counter (`provider`, `outcome`) | a verified payment that settled for less than its plan costs, by what was done (payments invariant 21): `held` — nothing was granted and the event is retried until it pages (by default a payment of nothing; under `PAYMENT_UNDERPAYMENT_POLICY=hold` any payment below the price); `granted` — granted in full as the contract says (by default a discount above nothing; under `grant` a payment of nothing too) |
 | `billing_webhook_inbox_age_seconds` | gauge | the oldest unprocessed verified webhook — a payment someone made that has not been fulfilled yet |

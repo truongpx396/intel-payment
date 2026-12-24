@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -13,10 +12,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/truongpx396/intel-payment/billing/adapters/driving/webhookhttp"
 	billingapp "github.com/truongpx396/intel-payment/billing/app"
@@ -25,6 +28,7 @@ import (
 	"github.com/truongpx396/intel-payment/cmd/internal/envcfg"
 	eventsd "github.com/truongpx396/intel-payment/cmd/internal/events"
 	"github.com/truongpx396/intel-payment/cmd/internal/payments"
+	"github.com/truongpx396/intel-payment/cmd/internal/tracing"
 	"github.com/truongpx396/intel-payment/cmd/internal/wiring"
 	entports "github.com/truongpx396/intel-payment/entitlement/ports"
 	"github.com/truongpx396/intel-payment/events"
@@ -33,6 +37,7 @@ import (
 	otelmetrics "github.com/truongpx396/intel-payment/metering/adapters/driven/otel"
 	pgadapter "github.com/truongpx396/intel-payment/metering/adapters/driven/postgres"
 	"github.com/truongpx396/intel-payment/metering/adapters/driven/system"
+	"github.com/truongpx396/intel-payment/metering/adapters/driving/auth"
 	"github.com/truongpx396/intel-payment/metering/adapters/driving/grpcserver"
 	"github.com/truongpx396/intel-payment/metering/adapters/driving/resthandler"
 	"github.com/truongpx396/intel-payment/metering/app"
@@ -46,7 +51,7 @@ func serve(ctx context.Context, getenv func(string) string, _, stderr io.Writer)
 		fmt.Fprintf(stderr, "paymentd %s: %v\n", version, err)
 		return 2
 	}
-	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: s.LogLevel})).With("version", version)
+	log := slog.New(tracing.LogHandler(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: s.LogLevel}))).With("version", version)
 	for _, w := range s.Warnings() {
 		log.Warn("configuration leaves something permissive", "warning", w)
 	}
@@ -64,6 +69,9 @@ type service struct {
 	// metrics serves /metrics and nothing else on a listener of its own, or is nil while the API listener is private and serves it.
 	metrics *http.Server
 	grpc    *grpc.Server
+	// stopped and health are how the service says it is stopping: /readyz on one door, grpc.health.v1 on the other.
+	stopped atomic.Bool
+	health  *health.Server
 	closers []func()
 }
 
@@ -71,6 +79,12 @@ func (s *service) close() {
 	for i := len(s.closers) - 1; i >= 0; i-- {
 		s.closers[i]()
 	}
+}
+
+// unready makes both doors answer that the service is going, while they go on serving.
+func (s *service) unready() {
+	s.stopped.Store(true)
+	s.health.Shutdown()
 }
 
 func runService(ctx context.Context, s settings, log *slog.Logger, getenv func(string) string) error {
@@ -131,7 +145,9 @@ func runService(ctx context.Context, s settings, log *slog.Logger, getenv func(s
 
 	select {
 	case <-ctx.Done():
-		log.Info("stopping", "timeout", s.ShutdownTimeout.String())
+		log.Info("stopping", "delay", s.ShutdownDelay.String(), "timeout", s.ShutdownTimeout.String())
+		svc.unready()
+		time.Sleep(s.ShutdownDelay) // a balancer learns of a stop after the process does; until then its calls are served
 		return svc.drain(s.ShutdownTimeout)
 	case err := <-errc:
 		_ = svc.http.Close()
@@ -184,21 +200,34 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		}
 	}()
 
-	st, err := wiring.Open(ctx, cfg, 0)
+	tr, err := tracing.Start(ctx, "paymentd", version, s.Tracing.Endpoint, s.Tracing.SampleRatio, log)
+	if err != nil {
+		return nil, err
+	}
+	svc.closers = append(svc.closers, func() { // closed last, when nothing is left to record
+		flush, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tr.Shutdown(flush); err != nil {
+			log.Warn("the last traces were not sent", "error", err.Error())
+		}
+	})
+	st, err := wiring.Open(ctx, cfg, "paymentd", 0, tr.Postgres)
 	if err != nil {
 		return nil, err
 	}
 	svc.closers = append(svc.closers, st.Close)
-	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: s.Bus, URL: s.BusURL, Retention: s.BusRetention}, cfg, st.Redis)
-	if err != nil {
-		return nil, err
-	}
-	svc.closers = append(svc.closers, closeBus)
-
+	tr.Redis(st.Redis)
 	metrics, metricsHandler, err := otelmetrics.NewPrometheus(otelmetrics.WithDefs(slices.Concat(billingports.MetricCatalog, entports.MetricCatalog, events.MetricCatalog)...))
 	if err != nil {
 		return nil, err
 	}
+	busDown := &atomic.Bool{}
+	bus, closeBus, err := wiring.NewBus(ctx, envcfg.Bus{Kind: s.Bus, URL: s.BusURL, Retention: s.BusRetention}, cfg, st.Redis,
+		wiring.Watch{Log: log, Metrics: metrics, Closed: func() { busDown.Store(true) }})
+	if err != nil {
+		return nil, err
+	}
+	svc.closers = append(svc.closers, closeBus)
 	// Entitlements: what a plan unlocks, and — through the same resolution — how large a limit that names one is. Without a source
 	// a limit sized by a plan would answer every Admit with a 503 quota_unavailable.
 	ent, err := entitlements.Open(ctx, entitlements.Common{
@@ -211,7 +240,7 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	pricers := wiring.Pricers(cfg.MaxOperationAmount)
 	deps := app.Deps{
 		Pricers: pricers, Balance: st.Hot, Books: st.Books, Limits: st.Config, Pools: st.Config, RateCards: st.Config, Journal: st.Journal, Bus: bus,
-		Quotas: ent.Quotas, Usage: st.Hot, Ledger: st.Books, Clock: system.Clock{}, IDs: &system.IDs{}, Metrics: metrics,
+		Quotas: ent.Quotas, Usage: st.Hot, Ledger: st.Books, Clock: system.Clock{}, IDs: &system.IDs{}, Metrics: metrics, Log: log,
 		Rollup: pgadapter.NewUsage(st.Pool), // the credits snapshot's burn rate, series and breakdown (the worker keeps the rollup current)
 	}
 	if cfg.LedgerGranularity == metering.GranularityRollup {
@@ -238,7 +267,7 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	// The door a payment provider knocks on. Payments are always served: an account that does not exist or is inactive is
 	// answered 404 unknown_account, so a deployment with no provider account is a deployment with no payments.
 	common := payments.Common{
-		Books: payments.OpenBooks(st.Pool, system.Clock{}), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
+		Books: payments.OpenBooks(st.Pool, system.Clock{}, s.Payments), Getenv: getenv, Clock: system.Clock{}, Metrics: metrics, Bus: bus, Log: log,
 		Settings: s.Payments, SubjectPrefix: cfg.SubjectPrefix,
 	}
 	ingress, err := payments.NewIngress(common)
@@ -282,11 +311,20 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 	if s.MetricsAddr != "" {
 		apiMetrics = nil
 	}
+	var ready ports.Readiness = readiness{db: st.DB, ms: st.Migrations, books: st.Books, shards: cfg.Shards}
+	ready = flagged{Readiness: ready, why: "the NATS connection is closed", on: busDown}
+	ready = flagged{Readiness: ready, why: "the service is stopping", on: &svc.stopped}
 	handler, err := resthandler.New(resthandler.Config{
 		Meter: engine, Balance: engine, Credits: engine, Ledger: st.Books, Transfers: st.Books, Admin: admin, Operations: adminOps, Drift: pgadapter.NewDrift(st.Pool),
 		Auth: s.Authenticator, Clock: system.Clock{}, Logger: log, Legacy429ForLimits: s.Legacy429,
-		Ready: readiness{db: st.DB, ms: st.Migrations, books: st.Books, shards: cfg.Shards}, Metrics: apiMetrics, RequestTimeout: s.RequestTimeout,
+		Ready: ready, Metrics: apiMetrics, RequestTimeout: s.RequestTimeout,
 		Extra: slices.Concat([]resthandler.Route{{Method: http.MethodPost, Path: webhookhttp.Path, Surface: resthandler.Webhook, Handler: door}}, hostRoutes, entRoutes, feedRoutes),
+		Instrument: func(r resthandler.Route, h http.Handler) http.Handler {
+			if r.Surface == resthandler.Platform { // probes and scrapes are not worth a trace each
+				return h
+			}
+			return tr.Route(r.Method+" "+r.Path, r.Surface == resthandler.Webhook, h)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -296,54 +334,58 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		return nil, err
 	}
 
-	tlsCfg, err := serverTLS(s)
+	tlsCfg, err := serverTLS(s, log)
 	if err != nil {
 		return nil, err
 	}
+	serverLog := slog.NewLogLogger(log.Handler(), slog.LevelWarn) // the server's own complaints are lines like any other
 	svc.http = &http.Server{
 		Handler: handler, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute,
+		WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute, ErrorLog: serverLog,
 	}
 	if s.MetricsAddr != "" {
 		mux := http.NewServeMux()
 		mux.Handle("GET /metrics", metricsHandler)
-		svc.metrics = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute}
+		svc.metrics = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: httpWriteTimeout, IdleTimeout: 2 * time.Minute, ErrorLog: serverLog}
 	}
-	opts := []grpc.ServerOption{grpc.UnaryInterceptor(grpcserver.AuthInterceptor(s.Authenticator, log))}
-	if tlsCfg != nil {
-		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsCfg)))
-	}
-	svc.grpc = grpc.NewServer(opts...)
+	svc.grpc = grpc.NewServer(append(grpcOptions(s.Authenticator, log, tlsCfg), tr.GRPC()...)...)
 	rpc.Register(svc.grpc)
 	entRPC.Register(svc.grpc)
+	svc.health = health.NewServer()
+	healthpb.RegisterHealthServer(svc.grpc, grpcHealth{Server: svc.health, ready: ready})
 	ok = true
 	return svc, nil
 }
 
-// serverTLS is the listeners' TLS configuration, or nil when none is configured. Callers are asked for a
-// certificate and one that is offered is verified against the private CA; whether a call needs one is the
-// authenticator's decision, so a probe with none can still reach /healthz and /readyz.
-func serverTLS(s settings) (*tls.Config, error) {
-	if s.TLSCertFile == "" {
-		return nil, nil
+// The bounds of one gRPC connection. A connection is aged out so that the balancer in front spreads callers again after a
+// rollout, and a caller that pings to keep its connection open is not disconnected for it (the library's default refuses
+// more than one ping in five minutes).
+const (
+	grpcMaxStreams      = 1024             // calls one connection multiplexes; the next waits
+	grpcMinClientPing   = 10 * time.Second // the most often a caller may ping
+	grpcPingAfter       = 2 * time.Minute  // the server pings a connection that has been silent this long,
+	grpcPingTimeout     = 20 * time.Second // and drops it if nothing answers
+	grpcMaxConnIdle     = 15 * time.Minute
+	grpcMaxConnAge      = 30 * time.Minute
+	grpcMaxConnAgeGrace = time.Minute // longer than a request may take, so ageing a connection cuts no call
+)
+
+// grpcOptions is how paymentd serves gRPC: a panic becomes one failed call whatever raised it, then the caller is
+// authenticated.
+func grpcOptions(a auth.Authenticator, log *slog.Logger, tlsCfg *tls.Config) []grpc.ServerOption {
+	opts := []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(grpcserver.RecoveryInterceptor(log), openProbes(grpcserver.AuthInterceptor(a, log))),
+		grpc.MaxConcurrentStreams(grpcMaxStreams),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: grpcMinClientPing, PermitWithoutStream: true}),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time: grpcPingAfter, Timeout: grpcPingTimeout,
+			MaxConnectionIdle: grpcMaxConnIdle, MaxConnectionAge: grpcMaxConnAge, MaxConnectionAgeGrace: grpcMaxConnAgeGrace,
+		}),
 	}
-	cert, err := tls.LoadX509KeyPair(s.TLSCertFile, s.TLSKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("PAYMENT_TLS_CERT_FILE / PAYMENT_TLS_KEY_FILE: %w", err)
+	if tlsCfg != nil {
+		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsCfg)))
 	}
-	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	if s.Auth == authMTLS {
-		pem, err := os.ReadFile(s.TLSClientCAFile)
-		if err != nil {
-			return nil, fmt.Errorf("PAYMENT_TLS_CLIENT_CA_FILE: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("PAYMENT_TLS_CLIENT_CA_FILE holds no PEM certificate")
-		}
-		cfg.ClientCAs, cfg.ClientAuth = pool, tls.VerifyClientCertIfGiven
-	}
-	return cfg, nil
+	return opts
 }
 
 // listen opens a TCP address, or a unix socket for "unix:/path".

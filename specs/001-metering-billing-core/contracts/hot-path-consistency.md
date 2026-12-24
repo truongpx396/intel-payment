@@ -105,7 +105,10 @@ that is about $1.1 billion per operation.
 ## 3. The durable writer: ordered, batched, idempotent
 
 **Ownership.** One writer process owns a shard at a time, via a Postgres session advisory lock on
-the shard id. Worker replicas divide shards among themselves; a replica that dies releases its locks
+the shard id. Worker replicas divide shards among themselves: each running worker also holds one lock
+of a second class, shared, so the sessions holding it are the workers there are, and each keeps at most
+`ceil(shards / workers)`. A shard it gives up is released after the batch in hand; one nobody takes
+comes back to it, so no shard is left without a writer. A replica that dies releases its locks
 with its connection and another takes over, reclaiming the dead consumer's pending entries with
 `XAUTOCLAIM` before reading new ones (older entries first, so order survives the takeover).
 Ordering is the reason for single ownership. **Correctness does not rest on it**: every booking
