@@ -37,15 +37,25 @@ func (c Charge) Validate() error {
 	if c.Amount < 0 {
 		return fmt.Errorf("%w: a charge amount is a positive magnitude, got %d", ErrInvalid, c.Amount)
 	}
+	for _, f := range []struct {
+		name, value string
+		limit       int
+	}{
+		{"idem_key", c.IdemKey, MaxIdemKeyBytes},
+		{"rate_key", c.RateKey, MaxRateKeyBytes},
+		{"resource", c.Resource, MaxResourceBytes},
+	} {
+		if err := checkText(f.name, f.value, f.limit); err != nil {
+			return err
+		}
+	}
 	if err := c.Subjects.Validate(); err != nil {
 		return err
 	}
-	for _, q := range c.Quantities {
-		if q.Amount < 0 {
-			return fmt.Errorf("%w: quantity %q is negative", ErrInvalid, q.Unit)
-		}
+	if err := checkQuantities(c.Quantities); err != nil {
+		return err
 	}
-	return nil
+	return checkAttributes("ref", c.Ref)
 }
 
 // Grant adds or removes credits in one pool (payments, refunds, chargebacks, promos, admin).
@@ -87,7 +97,19 @@ func (g Grant) Validate() error {
 	if g.SourceKey != "" && g.Amount > 0 {
 		return fmt.Errorf("%w: only a clawback can name the grant it reverses", ErrInvalid)
 	}
-	return nil
+	for _, f := range []struct {
+		name, value string
+		limit       int
+	}{
+		{"idem_key", g.IdemKey, MaxIdemKeyBytes},
+		{"source_key", g.SourceKey, MaxIdemKeyBytes},
+		{"reason", g.Reason, MaxReasonBytes},
+	} {
+		if err := checkText(f.name, f.value, f.limit); err != nil {
+			return err
+		}
+	}
+	return checkAttributes("ref", g.Ref)
 }
 
 // Transfer moves credits between two scopes of ONE realm under one IdemKey — the pool →
@@ -140,7 +162,13 @@ func (t Transfer) Validate() error {
 	if t.From.Normalized() == t.To.Normalized() && t.FromPool.Or() == t.ToPool.Or() {
 		return fmt.Errorf("%w: a transfer needs two different accounts", ErrInvalid)
 	}
-	return nil
+	if err := checkText("idem_key", t.IdemKey, MaxIdemKeyBytes); err != nil {
+		return err
+	}
+	if err := checkText("reason", t.Reason, MaxReasonBytes); err != nil {
+		return err
+	}
+	return checkAttributes("ref", t.Ref)
 }
 
 // Receipt is the outcome of an idempotent apply.

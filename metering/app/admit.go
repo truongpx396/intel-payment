@@ -28,11 +28,8 @@ func (m *meter) admit(ctx context.Context, s domain.Scope, req domain.AdmitReque
 	if err := s.Validate(); err != nil {
 		return domain.Admission{}, "invalid", err
 	}
-	if err := req.Subjects.Validate(); err != nil {
+	if err := req.Validate(); err != nil {
 		return domain.Admission{}, "invalid", err
-	}
-	if req.MaxCost < 0 {
-		return domain.Admission{}, "invalid", fmt.Errorf("%w: max_cost must be >= 0", domain.ErrInvalid)
 	}
 	s = s.Normalized()
 

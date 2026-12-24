@@ -19,6 +19,11 @@ info:
     **Authentication.** `/v1/*` takes a service credential — a bearer token, or a client certificate when the
     server terminates mTLS — carrying a caller, its realms and its privileges (`x-privilege`: `record`, `grant`
     or `admin`). No browser ever holds one. The platform routes (`/healthz`, `/readyz`, `/metrics`) take none.
+
+    **Identifier limits** (bytes of UTF-8, no control characters; past one is `400 invalid_request`):
+    `idem_key` and `source_key` 512; `rate_key`, `resource` and `reason` 128; a unit and a limit name 64;
+    a subject kind 64 and id 256, at most 16 subjects; at most 32 quantities and 16 caller limits;
+    `attributes` and `ref` at most 32 entries, each a name of at most 64 and a value of at most 1024.
 servers:
   - url: /
 tags:
@@ -1489,8 +1494,10 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      schema: { type: string, minLength: 1 }
+      schema: { type: string, minLength: 1, maxLength: 512 }
       description: |
+        At most 512 bytes of UTF-8 with no control characters (see "Identifier limits").
+
         This operation's identity, and its `idem_key`: exactly one header, non-blank, and a body `idem_key` (if
         sent) must agree with it. There is no default — a server-generated key would make every retry a new charge.
     ScopeKind:

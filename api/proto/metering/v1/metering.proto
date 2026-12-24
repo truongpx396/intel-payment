@@ -5,6 +5,11 @@
 // every mutating RPC and `occurred_at` on Record; a missing one is INVALID_ARGUMENT, never a
 // generated default (a server-generated key would make every retry a new charge).
 //
+// Identifiers are bounded (bytes, UTF-8, no control characters; metering-ports.md § Identifier limits), and
+// past a limit is INVALID_ARGUMENT: idem_key and source_key 512, rate_key and resource 128, reason 128,
+// unit and limit name 64, subject kind 64 and id 256 (at most 16), at most 32 quantities and 16 limits, and
+// attributes or ref at most 32 entries of a 64-byte name and a 1024-byte value.
+//
 // Versioning: additive within v1; a breaking change is a new package (rest-api.md § Versioning).
 syntax = "proto3";
 

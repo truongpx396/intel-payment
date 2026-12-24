@@ -302,6 +302,22 @@ above `MaxOperationAmount`), `ErrInsufficient` (409 — a transfer that would ov
 `ErrShardFrozen`, `ErrBackpressure` — are typed too: the Meter rehydrates on the first and defers
 usage to the journal on the others, so none of them reaches a `Record` caller.
 
+### Identifier limits
+
+Every string a caller names is stored, indexed or used as a key. One the books cannot index is debited in
+the hot tier and then never booked, so each has a limit and every `Meter` refuses past it with
+`ErrInvalid`, before anything moves. The limits are inclusive, in bytes of UTF-8 with no control
+characters:
+
+| Field | Limit |
+|---|---|
+| `idem_key`, `source_key` | 512 bytes (above the longest the service builds itself: an auto top-up's carries the whole scope) |
+| `rate_key`, `resource`, a grant's or transfer's `reason` | 128 bytes |
+| a unit, a limit's name | 64 bytes |
+| a subject's kind / id | 64 / 256 bytes, at most 16 subjects |
+| quantities on an event, limits on an `Admit` | at most 32, at most 16 |
+| `attributes`, `ref` | at most 32 entries; a name of 64 bytes, a value of 1024 |
+
 ---
 
 ## Credit pools

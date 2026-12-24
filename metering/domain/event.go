@@ -47,18 +47,25 @@ func (e Event) Validate() error {
 	if e.RateKey == "" {
 		return fmt.Errorf("%w: rate_key is required", ErrInvalid)
 	}
+	for _, f := range []struct {
+		name, value string
+		limit       int
+	}{
+		{"idem_key", e.IdemKey, MaxIdemKeyBytes},
+		{"rate_key", e.RateKey, MaxRateKeyBytes},
+		{"resource", e.Resource, MaxResourceBytes},
+	} {
+		if err := checkText(f.name, f.value, f.limit); err != nil {
+			return err
+		}
+	}
 	if err := e.Subjects.Validate(); err != nil {
 		return err
 	}
-	for _, q := range e.Quantities {
-		if q.Unit == "" {
-			return fmt.Errorf("%w: quantity unit is required", ErrInvalid)
-		}
-		if q.Amount < 0 {
-			return fmt.Errorf("%w: quantity %q is negative", ErrInvalid, q.Unit)
-		}
+	if err := checkQuantities(e.Quantities); err != nil {
+		return err
 	}
-	return nil
+	return checkAttributes("attribute", e.Attributes)
 }
 
 // Price is the output of pricing an Event.
