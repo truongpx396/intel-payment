@@ -148,8 +148,11 @@ describe("the sources, over a fetch that is never a network", () => {
     expect(cat.offers.some((o) => o.current === true)).toBe(false);
   });
 
+  // a scope with a live subscription is offered no other one (subscriber.test.tsx), so the hand-off is shown with a scope that has none
+  const unsubscribed = { ...standardRoutes, "GET /api/payments/v1/subscription": () => null as never };
+
   test("a checkout names a plan and never a price: the body is exactly the fields the server accepts, with an idempotency key", async () => {
-    const { c, f } = checkout();
+    const { c, f } = checkout({}, unsubscribed);
     await c.catalog(scope);
     expect(await c.begin(scope, "pro")).toEqual({ redirectUrl: "https://pay.example/session/abc" });
     const post = f.calls.find((x) => x.init.method === "POST")!;
@@ -163,7 +166,7 @@ describe("the sources, over a fetch that is never a network", () => {
   });
 
   test("each press is its own checkout: two presses do not share a key", async () => {
-    const { c, f } = checkout();
+    const { c, f } = checkout({}, unsubscribed);
     await c.catalog(scope);
     await c.begin(scope, "pro");
     await c.begin(scope, "pro");
@@ -231,7 +234,7 @@ describe("the screen, rendered", () => {
   });
 
   test("pressing a plan hands the browser to the provider, and the screen claims nothing", async () => {
-    const f = fakeFetch(standardRoutes);
+    const f = fakeFetch({ ...standardRoutes, "GET /api/payments/v1/subscription": () => null as never });
     const go: string[] = [];
     render(<LlmCreditsScreen baseUrl={BASE} scope={scope} currency="USD" fetch={f.fetch} navigate={(u) => go.push(u)} />);
     await flush();
