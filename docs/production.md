@@ -62,10 +62,18 @@ The request deadline is independent of these: with `PAYMENT_REQUEST_TIMEOUT` set
 `504 deadline_exceeded` at the deadline and the connection is released (**tried**, against a real Postgres, with a table lock
 held by the test).
 
+**Who is connected.** Every connection carries an `application_name` (`paymentd`, `payment-worker`, `payment-migrate`), so
+`pg_stat_activity` and a lock graph say whose it is; an `application_name` in the DSN, or `PGAPPNAME`, is kept instead. A booking
+that cannot get a lock within 5 s gives up and is retried (`the books are busy` in the worker's log): look for the holder in
+`pg_locks`.
+
 **A connection pooler.** The worker owns a shard by a Postgres *session* advisory lock, and so does the migrator; a pooler in
 transaction mode hands the connection to someone else between statements and the lock goes with it. If a pooler is used at all,
-`payment-worker` and `payment-migrate` must connect directly or through a pooler in **session mode**. Reasoned from how the
-locks are taken, not tried: no pooler has been put between this stack and Postgres.
+`payment-worker` and `payment-migrate` must connect directly or through a pooler in **session mode**. `paymentd` hears of a
+configuration change by `LISTEN`, which a transaction-mode pooler does not deliver: it too should use session mode, or a change
+takes up to five minutes (the cache's expiry) to be seen. Behind a transaction-mode pooler it also needs
+`default_query_exec_mode=exec` in the DSN, or PgBouncer 1.21 or later with `max_prepared_statements` set, because pgx caches
+prepared statements. All of this is reasoned from how the stack uses Postgres, not tried: no pooler has been put between them.
 
 **Backups.** A backup that has not been restored is not a backup ([operations.md](operations.md#backups-and-retention)).
 Nothing in this repository detaches or archives a ledger partition, so the ledger grows (569 bytes a row measured) until an

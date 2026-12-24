@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/truongpx396/intel-payment/metering/domain"
@@ -241,11 +242,16 @@ type BookUnblocker interface {
 	ClearBlocked(ctx context.Context, scope domain.Scope) (BookUnblock, error)
 }
 
+// ErrBooksBusy is a booking that could not take a lock in the books in time. It is retried. It says nothing about the
+// intent being booked, so no intent is ever parked for it. It stays inside the writer: no caller of the service sees it.
+var ErrBooksBusy = errors.New("the books are busy")
+
 // BookStore is the writer's Postgres port.
 type BookStore interface {
 	BookUnblocker
 
-	// InTx runs fn in one transaction holding scope's advisory lock. An error from fn rolls back.
+	// InTx runs fn in one transaction holding scope's advisory lock. An error from fn rolls back. It does not wait
+	// for a lock for ever: one not had in time is ErrBooksBusy, whatever the caller's context allows.
 	InTx(ctx context.Context, scope domain.Scope, fn func(ctx context.Context, tx BookTx) error) error
 
 	// Acquire tries to take ownership of a shard's writer role. ok=false means another worker has it.

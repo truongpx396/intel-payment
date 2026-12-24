@@ -23,7 +23,8 @@ import (
 	"syscall"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
 	hotredis "github.com/truongpx396/intel-payment/metering/adapters/driven/redis"
 	"github.com/truongpx396/intel-payment/migrate"
@@ -63,7 +64,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	db, err := sql.Open("pgx", dsn)
+	db, err := openLedger(dsn)
 	if err != nil {
 		fmt.Fprintln(stderr, "open:", err)
 		return 2
@@ -98,6 +99,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		}
 	}
 	return 0
+}
+
+// openLedger opens the ledger for the migrator. Its connection is named, so a lock it holds or waits for can be told
+// apart; a DSN (or PGAPPNAME) that chose a name keeps it.
+func openLedger(dsn string) (*sql.DB, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err // pgx redacts the password from what it says
+	}
+	if cfg.RuntimeParams["application_name"] == "" {
+		cfg.RuntimeParams["application_name"] = "payment-migrate"
+	}
+	return stdlib.OpenDB(*cfg), nil
 }
 
 // installFunctions loads the hot-path library with the deploy role's credential. required is true

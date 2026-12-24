@@ -563,6 +563,8 @@ type Meter interface {
 // `cmd/payment-worker`, never a request-serving tier, with ONE owner per shard at a time
 // (a Postgres advisory lock). Correctness rests on idempotency rows and per-scope transaction
 // locks, NOT on "only one replica runs"; single ownership exists for ordering and throughput.
+// A booking does not wait for a lock for ever (5 s): one not had in time is ErrBooksBusy, and the
+// delivery comes back.
 type LedgerWriter interface {
 	// Drain books a shard's intents IN PER-SCOPE SEQUENCE ORDER, batched, then XACKs them.
 	// A redelivery, a gap and a sequence regression are told apart by the watermark plus the

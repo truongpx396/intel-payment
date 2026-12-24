@@ -200,7 +200,7 @@ func wire(ctx context.Context, s settings, log *slog.Logger, getenv func(string)
 		}
 	}()
 
-	st, err := wiring.Open(ctx, cfg, 0)
+	st, err := wiring.Open(ctx, cfg, "paymentd", 0)
 	if err != nil {
 		return nil, err
 	}

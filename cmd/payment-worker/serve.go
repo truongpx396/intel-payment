@@ -73,7 +73,7 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer) in
 func runWorker(ctx context.Context, s settings, log *slog.Logger, getenv func(string) string) error {
 	cfg := s.Engine
 	// A worker holds one connection per shard it owns, plus those its batches use.
-	st, err := wiring.Open(ctx, cfg, cfg.Shards+16)
+	st, err := wiring.Open(ctx, cfg, "payment-worker", cfg.Shards+16)
 	if err != nil {
 		return err
 	}
