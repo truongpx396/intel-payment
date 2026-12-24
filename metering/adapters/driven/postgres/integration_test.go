@@ -1273,3 +1273,28 @@ func TestParkDeadKeepsTheRawEntry(t *testing.T) {
 		t.Fatalf("the raw entry is kept so the intent can be replayed: %q", v)
 	}
 }
+
+// A booking waits for its scope's lock. Whoever holds it, the wait ends by itself and says why, rather than lasting as
+// long as the caller happens to allow.
+func TestABookingThatCannotGetItsScopesLockGivesUp(t *testing.T) {
+	t.Parallel()
+	p := db(t)
+	s := scope("t1")
+	holder, err := p.Begin(context.Background())
+	must(t, err)
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	_, err = holder.Exec(context.Background(), `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, s.Tag())
+	must(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	ran := false
+	err = pgadapter.NewBooks(p).InTx(ctx, s, func(context.Context, ports.BookTx) error { ran = true; return nil })
+	if err == nil || ran {
+		t.Fatalf("booked a scope whose lock another transaction holds: err %v, ran %v", err, ran)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("waited %s, until the caller's own deadline, for a lock: %v", time.Since(start).Round(time.Second), err)
+	}
+}
