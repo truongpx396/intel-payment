@@ -239,6 +239,7 @@ func (m *MemStore) Failed(_ context.Context, id string, f events.Failure) error 
 		d.status = events.Dead
 		return nil
 	}
+	d.status = events.Pending // as the database does: a failure is owed again
 	d.next = f.Next
 	return nil
 }
