@@ -207,6 +207,19 @@ type Lease interface {
 	Release(ctx context.Context) error
 }
 
+// Fleet is the writers that are running, which share the shards between them.
+type Fleet interface {
+	// Join makes this process one of them until it leaves or its session ends.
+	Join(ctx context.Context) (Membership, error)
+}
+
+// Membership is one writer's place in the Fleet.
+type Membership interface {
+	// Count is how many writers there are now, this one included.
+	Count(ctx context.Context) (int, error)
+	Leave(ctx context.Context) error
+}
+
 // ShardRecord is the authoritative row of hot_shards; meta:{s<n>} in Redis mirrors it.
 type ShardRecord struct {
 	Shard      domain.Shard

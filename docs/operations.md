@@ -35,9 +35,13 @@ orchestrator's kill grace period above `PAYMENT_SHUTDOWN_DELAY` plus `PAYMENT_SH
 its locks with its connections; whatever it had been handed and not acknowledged is claimed by the next worker after
 `PAYMENT_BUS_ACK_WAIT`, and booked once.
 
-**Connections.** A worker holds one PostgreSQL connection per shard it owns. At the default 256 shards one worker
-needs ~272; the compose Postgres is started with `max_connections=400`. Run replicas to divide the shards, or lower
-`PAYMENT_SHARDS` before the first start (it cannot be changed afterwards without a reshard).
+**Connections.** A worker holds one PostgreSQL connection per shard it owns, and one more that marks it as running.
+Running workers divide the shards: each keeps at most `ceil(shards / workers)`, giving up the rest to a newcomer within a
+few `PAYMENT_OWNERSHIP_RETRY`s, and taking all of them when it is alone. At the default 256 shards a worker on its own
+needs ~272, and any replica may become that worker, so size `max_connections` (the compose Postgres is started with 400)
+for one holding everything plus the others' shares during a handover, or lower `PAYMENT_SHARDS` before the first start
+(it cannot be changed afterwards without a reshard). A shard given up that no other worker takes is taken back after two
+rounds, with a warning (`took back shards that no other writer took`): look at the other replica.
 
 ---
 

@@ -31,6 +31,53 @@ func (b *Books) Acquire(ctx context.Context, shard domain.Shard) (ports.Lease, b
 	return &shardLease{conn: conn, shard: shard}, true, nil
 }
 
+// fleetClass is the advisory-lock class of being a running writer (the ASCII of "IMWP"). Each holds the one lock of it
+// shared, so the sessions holding it are the writers: a session that dies leaves by itself.
+const fleetClass int32 = 0x494D5750
+
+var _ ports.Fleet = (*Books)(nil)
+
+// Join holds a connection of the pool, and the writers' lock on it, until Leave.
+func (b *Books) Join(ctx context.Context) (ports.Membership, error) {
+	conn, err := b.pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: acquire connection: %w", err)
+	}
+	m := &membership{conn: conn}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1, 0)`, fleetClass); err != nil {
+		m.discard(ctx)
+		return nil, fmt.Errorf("postgres: join the writers: %w", err)
+	}
+	return m, nil
+}
+
+type membership struct{ conn *pgxpool.Conn }
+
+// Count asks on the session that holds the membership, so a lost session is an error and not a count without us.
+func (m *membership) Count(ctx context.Context) (int, error) {
+	var n int
+	err := m.conn.QueryRow(ctx, `
+		SELECT count(*) FROM pg_locks
+		WHERE locktype = 'advisory' AND classid = $1 AND objid = 0 AND objsubid = 2 AND granted
+		  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, fleetClass).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: count the writers: %w", err)
+	}
+	return n, nil
+}
+
+// Leave ends the session, which is what releases its lock: a connection that might still hold it never goes back to the
+// pool.
+func (m *membership) Leave(ctx context.Context) error {
+	m.discard(context.WithoutCancel(ctx))
+	return nil
+}
+
+func (m *membership) discard(ctx context.Context) {
+	_ = m.conn.Conn().Close(ctx) // the pool throws a closed connection away
+	m.conn.Release()
+}
+
 func (b *Books) HotConfig(ctx context.Context) (int, bool, error) {
 	var n int
 	err := b.pool.QueryRow(ctx, `SELECT shards FROM hot_config WHERE id`).Scan(&n)

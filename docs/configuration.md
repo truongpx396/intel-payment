@@ -105,7 +105,8 @@ The worker reads every engine variable above, and these. It does not read the tr
 `PAYMENT_BUS=nats_jetstream` is refused by the worker: it drains the Redis outbox. **A worker holds one PostgreSQL
 connection for every shard it owns** (a session advisory lock lives on its connection), so `PAYMENT_SHARDS` bounds
 its connection use — the pool is sized `PAYMENT_SHARDS` + 16 — and the server's `max_connections` must allow it (the
-compose stack sets 400 for the default 256). Replicas divide the shards, so each needs only its share.
+compose stack sets 400 for the default 256). Replicas divide the shards (at most `ceil(shards / running workers)` each),
+but a worker left on its own takes them all, so size for that.
 | `PAYMENT_TRANSFER_TRANSIT_ALARM` | `5m` | …and longer than this pages |
 
 ### Hot-path safety

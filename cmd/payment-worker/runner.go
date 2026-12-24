@@ -26,8 +26,8 @@ type runner struct {
 
 	deadLetters *app.DeadLetters
 
-	owned map[domain.Shard]*ownership // touched only by the ownership loop
-	wg    sync.WaitGroup              // every goroutine it starts
+	shares ownership      // touched only by the ownership loop
+	wg     sync.WaitGroup // every goroutine it starts
 
 	ownMu sync.RWMutex
 	mine  map[domain.Shard]bool // the shards this process owns now: what a tick handler may ask from any goroutine
@@ -49,26 +49,21 @@ func (r *runner) setOwned(sh domain.Shard, owned bool) {
 	r.mine[sh] = owned
 }
 
-type ownership struct {
-	lease  ports.Lease
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
 func (r *runner) run(ctx context.Context) error {
-	r.owned = map[domain.Shard]*ownership{}
+	r.shares = ownership{
+		books: r.books, shards: r.s.Engine.Shards, log: r.log, setOwned: r.setOwned,
+		work: r.shardLoop, wg: &r.wg,
+	}
 	r.start(ctx, "journal replay", r.s.JournalReplayInterval, r.replay)
 	r.start(ctx, "transfer re-drive", r.s.TransferRedrive/2, r.redrive)
 	r.start(ctx, "gauges", 15*time.Second, func(ctx context.Context) error { return r.writer.ExportGauges(ctx) })
 	r.start(ctx, "dead letter gauges", 15*time.Second, r.deadLetters.ExportGauges)
 	r.start(ctx, "credit expiry", time.Minute, func(ctx context.Context) error { _, err := r.expirer.Tick(ctx, 100); return err })
 
-	r.manageOwnership(ctx) // returns when ctx is done
-	r.log.Info("stopping", "owned", len(r.owned), "timeout", r.s.ShutdownTimeout.String())
+	r.shares.run(ctx, r.s.OwnershipRetry) // returns when ctx is done
+	r.log.Info("stopping", "owned", len(r.shares.owned), "timeout", r.s.ShutdownTimeout.String())
 
-	for _, o := range r.owned {
-		o.cancel()
-	}
+	r.shares.stop(context.WithoutCancel(ctx))
 	finished := make(chan struct{})
 	go func() { r.wg.Wait(); close(finished) }()
 	select {
@@ -76,78 +71,6 @@ func (r *runner) run(ctx context.Context) error {
 		return nil
 	case <-time.After(r.s.ShutdownTimeout):
 		return fmt.Errorf("work was still in hand after %v and was abandoned: raise PAYMENT_SHUTDOWN_TIMEOUT if batches outlast it", r.s.ShutdownTimeout)
-	}
-}
-
-// manageOwnership takes every shard it can have, drops those whose lock has gone, and tries again.
-func (r *runner) manageOwnership(ctx context.Context) {
-	t := time.NewTicker(r.s.OwnershipRetry)
-	defer t.Stop()
-	for {
-		r.reap(ctx)
-		r.acquire(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
-}
-
-// reap lets go of shards whose session is gone. The lock went with it, so another worker may already be writing;
-// this one must stop.
-func (r *runner) reap(ctx context.Context) {
-	for sh, o := range r.owned {
-		select {
-		case <-o.done: // its loop ended on its own
-		default:
-			if o.lease.Alive(ctx) {
-				continue
-			}
-			r.log.Warn("shard lock lost", "shard", int(sh))
-			o.cancel()
-			<-o.done
-		}
-		delete(r.owned, sh)
-		r.setOwned(sh, false)
-	}
-}
-
-func (r *runner) acquire(ctx context.Context) {
-	failed := 0
-	var first error
-	for i := range r.s.Engine.Shards {
-		sh := domain.Shard(i)
-		if ctx.Err() != nil {
-			return
-		}
-		if _, mine := r.owned[sh]; mine {
-			continue
-		}
-		lease, ok, err := r.books.Acquire(ctx, sh)
-		if err != nil {
-			failed++
-			if first == nil {
-				first = err
-			}
-			break // the pool or the server is the problem; the rest would fail the same way
-		}
-		if !ok {
-			continue
-		}
-		sctx, cancel := context.WithCancel(ctx)
-		o := &ownership{lease: lease, cancel: cancel, done: make(chan struct{})}
-		r.owned[sh] = o
-		r.setOwned(sh, true)
-		r.wg.Add(1)
-		go func() {
-			defer r.wg.Done()
-			defer close(o.done)
-			r.shardLoop(sctx, sh, lease)
-		}()
-	}
-	if failed > 0 {
-		r.log.Error("could not take shards", "owned", len(r.owned), "of", r.s.Engine.Shards, "error", first.Error())
 	}
 }
 
