@@ -215,6 +215,15 @@ describe("one intention is booked at most once", () => {
     expect(wire.writes()).toHaveLength(1);
   });
 
+  test("while one is in flight it can be neither replaced nor dismissed", async () => {
+    await lookUp();
+    const form = await review("500");
+    press("Confirm adjustment", form);
+    for (const name of ["Review adjustment", "Cancel"]) expect(form.getByRole("button", { name })).toHaveProperty("disabled", true);
+    await screen.findByText(/Done/);
+    expect(form.getByRole("button", { name: "Review adjustment" })).toHaveProperty("disabled", false);
+  });
+
   test("a refusal is the server's own words, and nothing suggests it may have happened", async () => {
     await lookUp({ [ADJUST]: () => refusal(400, "invalid_request", "amount is past one operation's maximum") });
     const form = await review("500");
