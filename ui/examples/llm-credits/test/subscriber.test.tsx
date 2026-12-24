@@ -57,3 +57,52 @@ describe("a live subscription is never sold a second one", () => {
     expect(screen.getByRole("button", { name: "Manage billing" })).toBeTruthy();
   });
 });
+
+describe("a subscription that needs attention is said at the top of the screen", () => {
+  async function drawn(sub: unknown, props: Partial<Parameters<typeof LlmCreditsScreen>[0]> = {}) {
+    render(<LlmCreditsScreen baseUrl={BASE} scope={scope} currency="USD" fetch={fakeFetch(withSubscription(sub)).fetch} timeZone="UTC" {...props} />);
+    await screen.findByRole("button", { name: "Choose 10k top-up" });
+  }
+  const notices = () => [...document.querySelectorAll('[data-cu="notice"]')].map((n) => `${n.getAttribute("data-kind")}: ${n.textContent}`);
+  const freeCard = () => document.querySelector('[data-offer="free"]')!.textContent;
+
+  test("a failed payment says so, and until when the plan holds", async () => {
+    await drawn(subscription("past_due", { grace_until: "2026-10-05T00:00:00Z" }));
+    expect(notices()).toEqual(["payment_failed: Your last payment failed.Update your payment method with Manage billing before Oct 5, 2026 to keep your plan."]);
+  });
+
+  test("a plan that will not renew says when it ends", async () => {
+    await drawn(subscription("active", { cancel_at_period_end: true }));
+    expect(notices()).toEqual(["plan_ending: Your plan ends on Oct 28, 2026.It will not renew."]);
+    expect(freeCard()).toContain("Ends on Oct 28, 2026");
+  });
+
+  test("a paused subscription says so", async () => {
+    await drawn(subscription("paused"));
+    expect(notices()).toEqual(["plan_paused: Your subscription is paused.Resume it with Manage billing."]);
+  });
+
+  test("a healthy plan raises nothing, and its card says when it renews", async () => {
+    await drawn(subscription("active"));
+    expect(notices()).toEqual([]);
+    expect(freeCard()).toContain("Renews on Oct 28, 2026");
+  });
+
+  test("a period the server does not have is not printed as the year 1", async () => {
+    await drawn(subscription("active", { current_period_end: "0001-01-01T00:00:00Z", cancel_at_period_end: true }));
+    expect(notices()).toEqual(["plan_ending: Your plan will not renew."]);
+    expect(document.body.textContent).not.toContain("0001");
+  });
+
+  test("a subscription that cannot be read costs the warning, never the balance", async () => {
+    const routes = Object.fromEntries(Object.entries(standardRoutes).filter(([route]) => !route.endsWith("/subscription")));
+    render(<LlmCreditsScreen baseUrl={BASE} scope={scope} currency="USD" fetch={fakeFetch(routes).fetch} />);
+    expect((await screen.findByRole("region", { name: "Balance" })).textContent).toContain("12,480 credits");
+    expect(notices()).toEqual([]);
+  });
+
+  test("a member's view is not told about the workspace's billing", async () => {
+    await drawn(subscription("past_due"), { member: { kind: "user", id: "u1" } });
+    expect(notices()).toEqual([]);
+  });
+});

@@ -95,7 +95,7 @@ test.describe('the screen draws what the real server says', () => {
     await expect(page.getByText(`${MINUS}660 credits left`)).toBeVisible();
     const alert = page.getByRole('alert');
     await expect(alert).toContainText('payment_required');
-    await expect(alert.getByRole('link', { name: 'Top up' })).toHaveAttribute('href', '/billing');
+    await expect(alert.getByRole('link', { name: 'Top up' })).toHaveAttribute('href', '#cu-billing'); // the plans are on this page
   });
 });
 
