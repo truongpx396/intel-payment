@@ -19,6 +19,14 @@ export function LimitMeter({ limit, labels, copy, remedy, formatTime = defaultFo
   const c = resolveCopy(copy);
   const cap = limit.cap;
   const capName = cap === null ? "" : (labels.abbr ?? unitName(cap, labels));
+  const available = limit.available === null ? null : (
+    <div className="cu-limit-available">
+      <Figure q={limit.available} labels={labels} />{" "}
+      <span className="cu-muted">
+        {labels.abbr ?? unitName(limit.available, labels)} {c.available}
+      </span>
+    </div>
+  );
   const valueText = limit.meter === null ? "" : c.meterText(limit.kind, formatQuantity(limit.meter.used, labels), `${formatQuantity(limit.meter.cap, labels)} ${capName}`, limit.meter.pct);
   const windowText =
     limit.resetsAt !== undefined && limit.kind === "window" ? c.resets(formatTime(limit.resetsAt)) : limit.kind === "call" ? c.lastCall : c.windowText[limit.window];
@@ -29,6 +37,8 @@ export function LimitMeter({ limit, labels, copy, remedy, formatTime = defaultFo
         <span className="cu-limit-label">{limit.label}</span>
         {limit.scopeHint !== undefined ? <span className="cu-tag">{limit.scopeHint}</span> : null}
       </div>
+      {/* for a balance ceiling this is the figure a person wants; the overdraft it is measured from comes under it */}
+      {available}
       <div className="cu-limit-figure">
         {cap === null ? (
           <>

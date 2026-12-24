@@ -38,6 +38,16 @@ describe("the layout the screenshots asked for", () => {
     expect(rule(".cu-heading")).toMatch(/font-size:\s*1rem/);
   });
 
+  test("plans sit side by side where there is room, and one above another on a phone", () => {
+    expect(rule(".cu-offers")).toMatch(/grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(\d+rem,\s*100%\),\s*1fr\)\)/);
+  });
+
+  test("a button is drawn from the tokens in the host's own face, not the browser's default, and shows when it has focus", () => {
+    expect(rule(".cu-panel button")).toMatch(/font:\s*inherit/);
+    expect(rule(".cu-panel button")).toMatch(/border:\s*1px solid var\(--cu-border\)/);
+    expect(rule(".cu-panel button:focus-visible")).toMatch(/outline:/);
+  });
+
   test("a section title is set apart from the text around it", () => {
     expect(rule(".cu-heading")).toMatch(/margin:/);
     expect(rule(".cu-heading")).toMatch(/font-size:/);

@@ -144,6 +144,8 @@ export interface LimitModel {
   readonly scopeHint?: string;
   /** Present exactly when the limit is at its cap: an exhausted limit is never rendered as nothing. */
   readonly blocking: { readonly denyCode?: string } | null;
+  /** A balance's own ceiling: what can still be spent, the balance plus the permitted overdraft, never below zero. Null for every other kind, and for a sum too large to hold exactly. */
+  readonly available: Quantity | null;
 }
 
 export interface HeroModel {
@@ -157,6 +159,11 @@ export interface HeroModel {
   readonly warnAtPct: Int | null;
   readonly daysLeft: number | null;
   readonly blocking: { readonly denyCode?: string } | null;
+  /**
+   * The labels of the ceilings that are refusing new work now, in their order: a balance or a window that is reached. A per-call wall or one
+   * job's budget at its cap is not one — the next call, or the next job, is judged afresh.
+   */
+  readonly refusedBy: readonly string[];
 }
 
 export interface PoolRow {
@@ -252,6 +259,7 @@ export function deriveLimit(l: LimitView, remaining: Quantity): LimitModel {
   if (!WINDOWS.includes(l.window)) throw new SnapshotError("invalid_limit", `${path}.window`, `"${String(l.window)}" is not a window this view has a word for`);
 
   const balance = l.window === "none";
+  const spendable = balance && cap !== null ? BigInt(left) + BigInt(cap) : null;
   const blocked = cap !== null && (balance ? BigInt(left) + BigInt(cap) <= 0n : used >= cap);
   const meter = cap === null || (balance && cap === 0) ? null : meterOf(used, cap);
   // warnAtPct is the limit's own; 0 means no warning (the engine warns only when WarnAt > 0 and Max > 0)
@@ -272,6 +280,8 @@ export function deriveLimit(l: LimitView, remaining: Quantity): LimitModel {
     ...(l.denyCode === undefined ? {} : { denyCode: l.denyCode }),
     ...(l.scopeHint === undefined ? {} : { scopeHint: l.scopeHint }),
     blocking: blocked ? (l.denyCode === undefined ? {} : { denyCode: l.denyCode }) : null,
+    // past what a double holds exactly the figure is left out, never wrapped; the limit and whether it blocks are drawn all the same
+    available: spendable === null || spendable > MAX ? null : (Number(spendable > 0n ? spendable : 0n) as Quantity),
   };
 }
 
@@ -286,7 +296,8 @@ function deriveHero(b: BalanceView, limits: readonly LimitModel[]): HeroModel {
     throw new SnapshotError("unknown_primary_limit", "balance.primaryLimitKey", `"${b.primaryLimitKey}" names no limit in the snapshot`);
   }
   const daysLeft = burn !== null && burn > 0 ? (remaining > 0 ? Number(BigInt(remaining) / BigInt(burn)) : 0) : null;
-  const base = { remaining, granted, primaryKey: primary?.key ?? null, daysLeft };
+  const refusedBy = limits.filter((l) => l.blocking !== null && (l.kind === "balance" || l.kind === "window")).map((l) => l.label);
+  const base = { remaining, granted, primaryKey: primary?.key ?? null, daysLeft, refusedBy };
 
   if (primary !== undefined && primary.kind !== "balance") {
     return { ...base, tone: primary.tone, meter: primary.meter, basis: "limit", warnAtPct: primary.warnAtPct, blocking: primary.blocking };

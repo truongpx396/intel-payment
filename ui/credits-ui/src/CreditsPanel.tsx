@@ -32,6 +32,8 @@ export interface CreditsPanelProps {
   readonly navigate?: ((url: string) => void) | undefined;
   readonly fulfilmentPollMs?: number | undefined;
   readonly formatTime?: ((iso: string) => string) | undefined;
+  /** How a day of the spend series is written; the ISO date by default. */
+  readonly formatDay?: ((iso: string) => string) | undefined;
 }
 
 type Load = { readonly state: "loading" } | { readonly state: "error"; readonly message: string; readonly refused: boolean } | { readonly state: "ready"; readonly view: PanelView };
@@ -50,7 +52,7 @@ const scopeKey = (s: Scope) => `${s.realm ?? ""}\u0000${s.kind}\u0000${s.id}`;
  * The composition root: a source in, a screen out. It owns the three things that change over time — the snapshot, the catalogue and the
  * fulfilment of a payment — and nothing else; what is drawn, and every decision about it, lives in the model and the components.
  */
-export function CreditsPanel({ source, scope, labels, columns, checkout, billing, copy, returnedFromCheckout = false, remedyFor, navigate = defaultNavigate, fulfilmentPollMs = 3_000, formatTime }: CreditsPanelProps) {
+export function CreditsPanel({ source, scope, labels, columns, checkout, billing, copy, returnedFromCheckout = false, remedyFor, navigate = defaultNavigate, fulfilmentPollMs = 3_000, formatTime, formatDay }: CreditsPanelProps) {
   const c = resolveCopy(copy);
   const key = scopeKey(scope);
   const [load, setLoad] = useState<Load>({ state: "loading" });
@@ -175,10 +177,11 @@ export function CreditsPanel({ source, scope, labels, columns, checkout, billing
   }, [checkout, key, returnedFromCheckout, fulfilmentPollMs]);
 
   const [pending, setPending] = useState<string | null>(null);
-  const [handoffFailed, setHandoffFailed] = useState(false);
+  // which hand-off failed: a checkout (a plan was pressed) or the billing portal
+  const [handoffFailed, setHandoffFailed] = useState<"checkout" | "portal" | null>(null);
   const handOff = useCallback(
     (getUrl: () => Promise<string>, code: string | null) => {
-      setHandoffFailed(false);
+      setHandoffFailed(null);
       setPending(code);
       getUrl()
         .then((url) => {
@@ -187,7 +190,7 @@ export function CreditsPanel({ source, scope, labels, columns, checkout, billing
         })
         .catch(() => {
           setPending(null);
-          setHandoffFailed(true);
+          setHandoffFailed(code === null ? "portal" : "checkout");
         });
     },
     [navigate],
@@ -282,9 +285,9 @@ export function CreditsPanel({ source, scope, labels, columns, checkout, billing
           )}
         </Notice>
       ) : null}
-      {handoffFailed ? (
+      {handoffFailed !== null ? (
         <Notice role="alert" tone="blocked">
-          {c.checkoutFailed}
+          {handoffFailed === "portal" ? c.portalFailed : c.checkoutFailed}
         </Notice>
       ) : null}
       {v.notices.map((n, i) => (
@@ -298,7 +301,7 @@ export function CreditsPanel({ source, scope, labels, columns, checkout, billing
         <h2 className="cu-heading">{c.limitsHeading}</h2>
         <LimitMeters limits={v.limits} labels={labels} copy={copy} remedyFor={remedyFor} formatTime={formatTime} />
       </section>
-      <SpendChart spend={v.spend} labels={labels} copy={copy} />
+      <SpendChart spend={v.spend} labels={labels} copy={copy} formatDay={formatDay} />
       <Breakdown breakdown={v.breakdown} labels={labels} copy={copy} />
       <LedgerTable
         rows={[...v.ledger, ...more.rows]}
@@ -311,7 +314,8 @@ export function CreditsPanel({ source, scope, labels, columns, checkout, billing
         sectionRef={ledgerRef}
       />
       {billingNode !== null ? (
-        <section aria-label={c.billingHeading}>
+        // the id is what a remedy on this page links to ("Top up" leads here)
+        <section id="cu-billing" aria-label={c.billingHeading}>
           <h2 className="cu-heading">{c.billingHeading}</h2>
           {billingNode}
         </section>

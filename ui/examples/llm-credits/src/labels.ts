@@ -13,6 +13,9 @@ export const limitLabels: Readonly<Record<string, string>> = {
   run_cap: "Per-call output cap",
 };
 
+/** The names of the features a plan unlocks, where the key's own words are not the product's. */
+export const featureLabels: Readonly<Record<string, string>> = { sso: "Single sign-on" };
+
 /** A key this product has no name for is still shown, as words: "burst_per_minute" is "Burst per minute", never a blank or a raw slug. */
 export function humanize(key: string): string {
   const words = key.replace(/[_-]+/g, " ").trim();

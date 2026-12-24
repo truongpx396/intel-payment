@@ -12,6 +12,10 @@ export interface Copy {
   readonly residualLabel: string;
   readonly otherLabel: string;
   readonly totalLabel: string;
+  /** Said under the balance when a ceiling is refusing new work, naming each that is. */
+  readonly refused: (limits: string) => string;
+  /** What follows the figure a balance ceiling has left to spend. */
+  readonly available: string;
 
   readonly limitsHeading: string;
   readonly noLimits: string;
@@ -72,6 +76,7 @@ export interface Copy {
   readonly failed: (reason: string) => string;
   readonly tryAgain: string;
   readonly checkoutFailed: string;
+  readonly portalFailed: string;
   readonly plansCannotShow: string;
   readonly billingHeading: string;
   readonly manageBilling: string;
@@ -89,6 +94,8 @@ export const defaultCopy: Copy = {
   residualLabel: "Unallocated",
   otherLabel: "Other",
   totalLabel: "Total",
+  refused: (limits) => `Work is being refused — limit reached: ${limits}.`,
+  available: "available",
 
   limitsHeading: "Limits",
   noLimits: "No limits apply.",
@@ -150,6 +157,7 @@ export const defaultCopy: Copy = {
   failed: (reason) => `Payment failed: ${reason}`,
   tryAgain: "Try again",
   checkoutFailed: "We could not start checkout. Please try again.",
+  portalFailed: "We could not open billing. Please try again.",
   plansCannotShow: "Plans cannot be shown.",
   billingHeading: "Billing",
   manageBilling: "Manage billing",
