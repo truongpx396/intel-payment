@@ -191,3 +191,13 @@ func TestTheWorkerReadsTheUnderpaymentPolicyItAppliesAndRefusesAnUnknownOne(t *t
 		t.Errorf("an unknown policy was accepted, or its error does not name the variable: %v", err)
 	}
 }
+
+// An idle shard is looked at less often, up to a longest wait that cannot be shorter than the shortest.
+func TestAnUnusableIdleDrainIntervalStopsTheWorkerNamingIt(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"0", "-1s", "often", "100ms"} { // the last is shorter than PAYMENT_DRAIN_INTERVAL
+		if _, err := parseSettings(getenv(with("PAYMENT_DRAIN_IDLE_MAX_INTERVAL", v))); err == nil || !strings.Contains(err.Error(), "PAYMENT_DRAIN_IDLE_MAX_INTERVAL") {
+			t.Errorf("%q: %v, want a refusal naming the variable", v, err)
+		}
+	}
+}
