@@ -157,6 +157,7 @@ func (r *runner) acquire(ctx context.Context) {
 func (r *runner) shardLoop(ctx context.Context, sh domain.Shard, lease ports.Lease) {
 	r.log.Info("shard acquired", "shard", int(sh))
 	defer func() {
+		r.writer.ReleaseShard(sh)
 		if err := lease.Release(context.WithoutCancel(ctx)); err != nil {
 			r.log.Warn("releasing a shard", "shard", int(sh), "error", err.Error())
 		}

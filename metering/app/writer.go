@@ -27,7 +27,7 @@ type Writer struct {
 	reh *rehydrator
 
 	mu   sync.Mutex
-	gaps map[string]time.Time // scope tag → when a sequence gap was first seen
+	gaps map[domain.Shard]map[string]time.Time // scope tag → when a sequence gap was first seen, by the shard it was seen on
 }
 
 var _ ports.LedgerWriter = (*Writer)(nil)
@@ -58,7 +58,7 @@ func NewWriter(cfg metering.Config, d Deps) (*Writer, error) {
 	if met == nil {
 		met = nopMetrics{}
 	}
-	return &Writer{cfg: cfg, d: d, met: met, reh: newRehydrator(cfg, d, met), gaps: map[string]time.Time{}}, nil
+	return &Writer{cfg: cfg, d: d, met: met, reh: newRehydrator(cfg, d, met), gaps: map[domain.Shard]map[string]time.Time{}}, nil
 }
 
 // Rehydrate rebuilds a stale or brand-new account from booked + open suspense at applied_seq.
@@ -199,22 +199,38 @@ func (w *Writer) observe(ctx context.Context, shard domain.Shard) {
 	w.mu.Lock()
 	var oldest time.Duration
 	now := w.d.Clock.Now()
-	for _, since := range w.gaps {
+	for _, since := range w.gaps[shard] {
 		oldest = max(oldest, now.Sub(since))
 	}
 	w.mu.Unlock()
 	w.met.Gauge(ports.MetricWriterSeqGap, int64(oldest.Seconds()), l)
 }
 
-func (w *Writer) noteGap(tag string, gap bool) {
+// ReleaseShard forgets a shard this writer no longer owns: what it saw there is dropped, and the shard's
+// gauges go to 0. Another worker books it now and reports it; a value left standing here would hold the
+// alert (which takes the maximum over every process) until this one restarted.
+func (w *Writer) ReleaseShard(shard domain.Shard) {
+	w.mu.Lock()
+	delete(w.gaps, shard)
+	w.mu.Unlock()
+	l := ports.Labels{"shard": fmt.Sprint(int(shard))}
+	for _, name := range []string{ports.MetricWriterSeqGap, ports.MetricOutboxDepth, ports.MetricOutboxAge} {
+		w.met.Gauge(name, 0, l)
+	}
+}
+
+func (w *Writer) noteGap(shard domain.Shard, tag string, gap bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !gap {
-		delete(w.gaps, tag)
+		delete(w.gaps[shard], tag)
 		return
 	}
-	if _, ok := w.gaps[tag]; !ok {
-		w.gaps[tag] = w.d.Clock.Now()
+	if w.gaps[shard] == nil {
+		w.gaps[shard] = map[string]time.Time{}
+	}
+	if _, ok := w.gaps[shard][tag]; !ok {
+		w.gaps[shard][tag] = w.d.Clock.Now()
 	}
 }
 
