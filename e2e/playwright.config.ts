@@ -25,9 +25,10 @@ export default defineConfig({
   projects: [
     // The REST surface. Playwright's APIRequestContext — no browser is launched or installed.
     { name: 'api', testMatch: /.*\.api\.spec\.ts/ },
-    // The credits screen (ui/), in a real Chromium, over this stack: tests/ui-host.ts serves the built reference page and forwards /v1 to
-    // E2E_BASE_URL with the service credential, as a product's backend would. `npm run build:host -w @intel-payment/example-llm-credits`
-    // in ui/ builds the page; `make e2e-seed` gives the realm its rate card and ceilings. The page is a different origin from the stack, so
+    // The browser pages of ui/ (the credits screen and the operator console), in a real Chromium, over this stack: tests/ui-host.ts serves a
+    // built page and forwards /v1 to E2E_BASE_URL with the service credential, as a product's backend would. `npm run build:host -w
+    // @intel-payment/example-llm-credits` and `-w @intel-payment/example-admin-console` in ui/ build the pages; `make e2e-seed` gives the
+    // realm its rate card and ceilings. The page is a different origin from the stack, so
     // the JSON `Accept` header the api project sends by default is cleared here: a document request does not ask for JSON.
     { name: 'ui', testMatch: /.*\.ui\.spec\.ts/, use: { ...devices['Desktop Chrome'], extraHTTPHeaders: {} } },
   ],

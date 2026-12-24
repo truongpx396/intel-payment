@@ -85,6 +85,7 @@ across rate cards over three disjoint unit spaces, so that is a test result rath
 - 📣 **Outbound events, so hosts never touch internals.** `payment-worker` records what the engine announces, sends it to each subscribed endpoint as a signed, retried webhook behind an SSRF guard, and purges it past retention; `paymentd` serves the same events as a cursor feed. Only the types in [outbound-events.md](specs/001-metering-billing-core/contracts/outbound-events.md#what-is-built) are emitted, and an endpoint is a SQL row for now (no admin API).
 - 🛠️ **The operator's requests and the scheduled work.** Reconcile, shard recovery, rehydrate, dead-letter replay, the subscription drift sweep, unblock and adjustment are recorded by `paymentd` (the person, a reason, an `Idempotency-Key`; it answers `202`) and done by `payment-worker`, which also serves fourteen idempotent scheduled ticks and parks every message the bus gave up on in `dead_letters`, paging once.
 - 🖼️ **A credits UI** ([`ui/`](ui/credits-ui/README.md)): balances per pool, ceilings (however many), spend, a ledger and plans over an opaque unit — a framework-free model, React components, and a reference binding. It never says a payment succeeded because the browser came back from checkout, refuses a float where an integer is meant, and is shown to pack, install into an unrelated app and build. Tested in jsdom and in Chromium over a live server, with an accessibility audit; not on a registry.
+- 🧑‍💼 **An operator console** ([`ui/examples/admin-console`](ui/examples/admin-console/README.md)), a reference app over `/v1/admin`: a customer's balance and ledger, a reviewed correction, unblock and rebuild; plans, prices and provider accounts; drift findings and the repairs. A `202` is shown as waiting until the worker says how it went, and the browser holds no credential — the host's backend does, behind the host's own sign-in. No screen for rate cards, limits or pools.
 - 🧱 **A boundary you cannot cross by accident.** `go-arch-lint` and `depguard` make the portability guarantee a CI gate, and `check-spec-drift` does the same for the contracts.
 
 **Designed, not built**
@@ -549,7 +550,7 @@ shape, properties and fuzzing, and when mutation testing applies.
 | 📏 Hardening | `make hardening` | Docker, an otherwise idle machine | none (not in `make ci` either) | Load, chaos, security and recovery **measurements**, not gates; what they showed and did not show is [docs/hardening.md](docs/hardening.md) |
 | 🌐 End to end | `make e2e` | `make up`, Node (the `ui` project also needs a service token and `make e2e-seed`, [e2e/README.md](e2e/README.md)) | `e2e` | Playwright against the built image: health and credential checks (the `api` project, 10 tests), and the credits screen in Chromium over a live `paymentd` with an axe-core audit (the `ui` project, 21 tests) |
 | 🧰 Clients | `make verify-clients` | Node ≥ 22, Python ≥ 3.11, network | `clients` | The TypeScript and Python clients generated from OpenAPI compile and round-trip an `Admit` |
-| 🖼️ Credits UI | `make ui-ci` | Node ≥ 22.12, network | `ui` | Lint and the boundary guards (each shown to reject a planted violation), types, 211 unit / property / render tests, and the package packed, installed into an unrelated app and built |
+| 🖼️ Credits UI | `make ui-ci` | Node ≥ 22.12, network | `ui` | Lint and the boundary guards (each shown to reject a planted violation), types, the unit / property / render tests (180 package, 67 binding, 118 console), and the package packed, installed into an unrelated app and built |
 | 📜 Documents | `scripts/check-spec-drift.sh` | nothing | `drift`, `docs` | No document describes a retired mechanism as current, ROADMAP's task counts match `tasks.md`, and no relative link dangles |
 
 `make ci` runs the Go side: build, `proto-check`, tests, fuzz, integration, lint, portability, boundary, the TDD-gate checks,
@@ -597,7 +598,7 @@ answers to are the [constitution](.specify/memory/constitution.md); [CLAUDE.md](
 | **🔎 Verify** | |
 | `make verify-schema` · `make verify-hot-path` · `make verify-deploy` | Migrations and seed · the Redis Functions on a cluster · the image and the Redis ACL |
 | `make verify-clients` · `make verify-equivalence` | The generated clients · the transport-equivalence suite |
-| `make ui-ci` (`ui-install` · `ui-lint` · `ui-test` · `verify-ui-boundary` · `verify-ui-portability`; `ui-build` builds the package alone) | The credits UI: install · lint and guards · types and tests · each guard rejects a plant · pack, install into an unrelated app, build |
+| `make ui-ci` (`ui-install` · `ui-lint` · `ui-test` · `verify-ui-boundary` · `verify-ui-portability`; `ui-build` builds the package alone) | The UI: install · lint and guards · types and tests · each guard rejects a plant · pack, install into an unrelated app, build |
 | `make verify-portability` · `make verify-boundary` | `metering/` stands alone · the boundary gates reject violations |
 | **🧹 Quality** | |
 | `make fmt` · `make lint` · `make arch-lint` | Format · `golangci-lint` and the architecture graph · the architecture graph alone |
@@ -651,7 +652,7 @@ e2e/                   Playwright against the built image
 scripts/               every verification gate, seed.sql, the drift and task-pair checks
 deploy/                docker-compose.yml, the Dockerfile, the Redis ACL, alerts.yml (the Prometheus rules)
 docs/                  configuration, integration-guide, operations, production, security, hardening, sandbox, testing
-ui/                    credits-ui (the package) and examples/llm-credits (the reference binding); an npm workspace
+ui/                    credits-ui (the package), examples/llm-credits (the reference binding), examples/admin-console; an npm workspace
 design-system/         the credits screen design the UI was built from
 .specify/memory/       the constitution
 .github/workflows/     ci.yml
@@ -666,7 +667,7 @@ design-system/         the credits screen design the UI was built from
 - **An admin API for entitlements.** Keys, plan entitlements, the free tier and overrides are SQL rows today — each write audited by the database, and an override refused without a reason and an actor, whichever way it is written. `Overrides.Put` exists as a use case (it validates, writes and announces) and nothing serves it yet.
 - **An admin API for event endpoints.** Outbound events are built (a signed, retried webhook per subscribed endpoint, and `GET /v1/events`), but an endpoint is an `event_endpoints` row for now, and a dead delivery or a parked message is re-driven by a use case nothing serves yet.
 - **A member's own spend.** The credits snapshot serves a burn rate, a spend series and a breakdown from the `usage_daily` rollup to a scope's own view, but a member's view carries none: the rollup is keyed by an actor an ordinary event does not carry, so a member's own days cannot be told from a colleague's. Serving it means keying the rollup by member.
-- **The credits UI on a registry, in more than one browser.** It is built (211 jsdom tests, boundary guards, a pack-and-install check) and 21 Playwright tests drive it in Chromium over a live `paymentd`, worker and Postgres, with an axe-core audit that finds nothing in ten states. It is not published; only Chromium has run it, against a stand-in host rather than a product's own session; no screen reader has; the chart has no per-feature toggle (the server does not serve spend per day and per feature); and the spend figures trail the ledger by the rollup's five minutes.
+- **The credits UI on a registry, in more than one browser.** It is built (247 jsdom tests, boundary guards, a pack-and-install check) and 22 Playwright tests drive it in Chromium over a live `paymentd`, worker and Postgres, with an axe-core audit that finds nothing in ten states. It is not published; only Chromium has run it, against a stand-in host rather than a product's own session; no screen reader has; the chart has no per-feature toggle (the server does not serve spend per day and per feature); and the spend figures trail the ledger by the rollup's five minutes.
 - **Post-paid invoicing** ([Phase 2](specs/002-postpaid-invoicing/)), including coupons, discounts, trials, quantity subscriptions and invoice generation. Phase 1 collects payments; it issues no invoices.
 - **A saved payment method captured automatically** from a `setup` checkout. The host passes `payment_method_ref` to `PUT /v1/auto-recharge` itself.
 - **The JetStream intent path in the binary.** It exists in the engine; `payment-worker` drains the Redis outbox only.
