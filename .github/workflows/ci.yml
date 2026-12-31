@@ -37,7 +37,7 @@ jobs:
         run: scripts/verify-equivalence-teeth.sh
 
       - name: golangci-lint (incl. depguard boundary rules)
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with: { version: v2.14 }   # must be built with a Go >= the module's `go` line
 
       - name: Architecture graph
